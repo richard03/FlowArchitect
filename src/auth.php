@@ -18,7 +18,7 @@ function auth_session(): void {
 }
 
 function app_config(string $key): string {
-    env_load(__DIR__ . '/../.env');
+    config_load();
     return (string)($_ENV[$key] ?? '');
 }
 

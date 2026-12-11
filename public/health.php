@@ -3,8 +3,8 @@ declare(strict_types=1);
 require_once __DIR__ . '/../src/db.php';
 
 try {
-    $v = db()->query('SELECT VERSION()')->fetchColumn();
-    $status = "MySQL OK ($v)";
+    $v = db()->query('SELECT VERSION()')->fetchColumn();   // db() also applies pending migrations
+    $status = "MySQL OK ($v), schema version " . schema_version(db());
 } catch (Throwable $e) {
     $status = 'MySQL ERROR: ' . $e->getMessage();
 }

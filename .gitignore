@@ -1,4 +1,5 @@
 .env
+.env.deploy
 server.log
 .DS_Store
 backup-*/

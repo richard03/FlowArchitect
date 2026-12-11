@@ -10,16 +10,30 @@ function env_load(string $file): void {
     }
 }
 
+/**
+ * Configuration: .env (written by hand; the whole config locally) and then .env.deploy
+ * (generated from GitHub secrets on every deploy; its values win).
+ */
+function config_load(): void {
+    static $done = false;
+    if ($done) return;
+    $done = true;
+    env_load(__DIR__ . '/../.env');
+    env_load(__DIR__ . '/../.env.deploy');
+}
+
 function db(): PDO {
     static $pdo = null;
     if ($pdo) return $pdo;
-    env_load(__DIR__ . '/../.env');
+    config_load();
     $dsn = sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4',
-        $_ENV['DB_HOST'], $_ENV['DB_PORT'], $_ENV['DB_NAME']);
+        $_ENV['DB_HOST'] ?? '127.0.0.1', $_ENV['DB_PORT'] ?? '3306', $_ENV['DB_NAME']);
     $pdo = new PDO($dsn, $_ENV['DB_USER'], $_ENV['DB_PASS'], [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
+    require_once __DIR__ . '/migrate.php';
+    migrate_if_needed($pdo);
     return $pdo;
 }
 
