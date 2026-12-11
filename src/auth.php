@@ -121,8 +121,9 @@ function auth_callback(): never {
     $email = (string)$claims['email'];
     $name = trim((string)($claims['name'] ?? '')) ?: strstr($email, '@', true);
     db()->prepare(
-        'INSERT INTO users (google_sub, email, name, picture, last_login_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP) AS new
-         ON DUPLICATE KEY UPDATE email = new.email, name = new.name, picture = new.picture, last_login_at = CURRENT_TIMESTAMP'
+        // VALUES(col) instead of the "AS new" row alias: MariaDB has no row alias.
+        'INSERT INTO users (google_sub, email, name, picture, last_login_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+         ON DUPLICATE KEY UPDATE email = VALUES(email), name = VALUES(name), picture = VALUES(picture), last_login_at = CURRENT_TIMESTAMP'
     )->execute([(string)$claims['sub'], $email, mb_substr($name, 0, 255), $claims['picture'] ?? null]);
     $st = db()->prepare('SELECT id, name, email FROM users WHERE google_sub = ?');
     $st->execute([(string)$claims['sub']]);

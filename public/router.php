@@ -3,13 +3,17 @@
 declare(strict_types=1);
 require_once __DIR__ . '/../src/auth.php';
 
+// Runs both locally (php -S behind `tailscale serve`) and on Apache hosting (via .htaccess).
 $remote = $_SERVER['REMOTE_ADDR'] ?? '';
-$viaProxy = in_array($remote, ['127.0.0.1', '::1'], true) && isset($_SERVER['HTTP_X_FORWARDED_FOR']);
-$isHttps = $viaProxy && ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+$isLocal = in_array($remote, ['127.0.0.1', '::1'], true);
+$viaProxy = $isLocal && isset($_SERVER['HTTP_X_FORWARDED_FOR']);
+$isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')           // Apache with TLS
+    || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';                     // TLS ended by a proxy
 
-// Everything except direct local requests goes to HTTPS: plain HTTP through `tailscale serve --http=80`
-// and direct hits on :8081 from other machines. Google sign-in and the secure session cookie need HTTPS.
-if (!$isHttps && ($viaProxy || !in_array($remote, ['127.0.0.1', '::1'], true))) {
+// Everything except direct local requests goes to HTTPS: plain HTTP on the hosting, through
+// `tailscale serve --http=80`, and direct hits on :8081 from other machines.
+// Google sign-in and the secure session cookie need HTTPS.
+if (!$isHttps && ($viaProxy || !$isLocal)) {
     $host = preg_replace('/:\d+$/', '', $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? '');
     // HTTPS certificate only covers the full MagicDNS name, so expand a short host name
     // with the tailnet domain from .env (TAILNET_DOMAIN, e.g. "example-tailnet.ts.net").

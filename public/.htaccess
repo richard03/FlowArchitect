@@ -1,0 +1,10 @@
+# Apache hosting: send every request that is not an existing file to router.php.
+# (Ignored by the local `php -S` server, which uses router.php directly.)
+Options -Indexes
+# Without this, "/" would run index.php, which redirects back to "/" (loop).
+DirectoryIndex router.php
+
+RewriteEngine On
+# Existing files (assets, api.php, health.php) are served directly.
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^ router.php [L,QSA]

@@ -197,8 +197,9 @@ try {
                 $user
             );
             $pdo->prepare(
-                'INSERT INTO diagrams (slug, name, data, last_viewed_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) AS new
-                 ON DUPLICATE KEY UPDATE name = new.name, data = new.data, last_viewed_at = CURRENT_TIMESTAMP'
+                // VALUES(col) instead of the "AS new" row alias: MariaDB has no row alias.
+                'INSERT INTO diagrams (slug, name, data, last_viewed_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                 ON DUPLICATE KEY UPDATE name = VALUES(name), data = VALUES(data), last_viewed_at = CURRENT_TIMESTAMP'
             )->execute([$slug, $name, json_encode($data, JSON_UNESCAPED_UNICODE)]);
             $pdo->commit();
             respond(200, ['ok' => true, 'comments' => refresh_author_names($data['comments'])]);
