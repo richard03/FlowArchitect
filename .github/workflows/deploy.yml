@@ -1,0 +1,53 @@
+# Deploys every push to main to the PHP hosting over FTP.
+#
+# Secrets (Settings → Secrets and variables → Actions → Secrets):
+#   FTP_SERVER, FTP_USERNAME, FTP_PASSWORD
+# Optional variables (… → Variables):
+#   FTP_SERVER_DIR  target folder on the FTP server, must end with "/" (default "./" = FTP root).
+#                   public/ and src/ are created inside it; the domain's document root must point
+#                   to <FTP_SERVER_DIR>public/.
+#   FTP_PROTOCOL    "ftps" (default, encrypted) or "ftp" if the hosting has no FTPS.
+#
+# Only changed files are uploaded; files deleted from the repo are deleted on the server.
+# Files that were never part of the repo (.env, sessions, logs) are left untouched, so upload
+# .env to <FTP_SERVER_DIR>.env manually, once.
+
+name: Deploy to FTP
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # manual run from the Actions tab
+
+# Never run two uploads at once; a newer push waits for the running one.
+concurrency:
+  group: ftp-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Upload changes over FTP
+        uses: SamKirkland/FTP-Deploy-Action@110f9186c050f71550953127052e77650219c287 # v4.4.0
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ${{ vars.FTP_PROTOCOL || 'ftps' }}
+          server-dir: ${{ vars.FTP_SERVER_DIR || './' }}
+          # Only the app itself goes to the server (public/, src/).
+          exclude: |
+            **/.git*
+            **/.git*/**
+            .github/**
+            sql/**
+            start.sh
+            **/.DS_Store
