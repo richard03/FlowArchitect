@@ -10,7 +10,8 @@
 #                   to <FTP_SERVER_DIR>public/.
 #   FTP_PROTOCOL    "ftps" (default, encrypted) or "ftp" if the hosting has no FTPS.
 #   SQL_HOST        database host as PHP sees it (default 127.0.0.1); SQL_PORT (default 3306).
-#   APP_URL         optional, e.g. https://flow.example.cz; otherwise keep it in .env on the server.
+#   APP_URL         public address, e.g. https://flow.example.cz (secret or variable); Google sign-in
+#                   returns to it. Otherwise keep it in .env on the server.
 #
 # The database schema installs and updates itself: PHP applies new src/migrations/*.sql files
 # on the first request after a deploy (see src/migrate.php). The database itself must exist.
@@ -49,7 +50,7 @@ jobs:
           DB_NAME: ${{ secrets.SQL_DBNAME }}
           DB_USER: ${{ secrets.SQL_USER }}
           DB_PASS: ${{ secrets.SQL_PASSWORD }}
-          APP_URL: ${{ vars.APP_URL }}
+          APP_URL: ${{ secrets.APP_URL || vars.APP_URL }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
         run: |
