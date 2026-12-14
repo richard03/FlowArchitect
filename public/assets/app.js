@@ -763,10 +763,10 @@ function centerOn(wx, wy) {
   view.y = r.height / 2 - wy * view.k;
   applyView();
 }
-function contentBounds() {
-  if (!state.elements.length) return null;
+function contentBounds(els = state.elements) {
+  if (!els.length) return null;
   let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
-  for (const e of state.elements) {
+  for (const e of els) {
     const below = ['event', 'gateway', 'data'].includes(kindOf(e)) && e.label;
     const lx = below ? Math.min(e.x, e.x + e.w / 2 - 72) : e.x, rx = below ? Math.max(e.x + e.w, e.x + e.w / 2 + 72) : e.x + e.w;
     const lines = below ? wrap(e.label, 140).length : 0;
@@ -2112,6 +2112,7 @@ function runCommand(cmd) {
   switch (cmd) {
     case 'new': window.open('/new', '_blank'); break;
     case 'duplicate': duplicateDiagram(); break;
+    case 'import': importCmd(); break;
     case 'undo': undo(); break;
     case 'redo': redo(); break;
     case 'cut': copyCmd(true); break;
@@ -2156,6 +2157,214 @@ async function duplicateDiagram() {
   } catch (e) {
     win?.close();
     toast('Duplikace se nepodařila');
+  }
+}
+
+/* ---------- Import ---------- */
+// JSON (our own export) and BPMN 2.0 XML. The file is parsed first, then a dialog asks
+// whether to add it to this canvas or to open it as a new diagram.
+const IMPORT_MAX = 5 * 1024 * 1024;                       // the server accepts 8 MB per save
+class ImportError extends Error {}                        // message is shown to the user
+
+/**
+ * Clean data from a file: known types and fields only, numeric geometry, fresh ids
+ * (so importing the same file twice never clashes).
+ */
+function sanitizeImport(d) {
+  const num = v => (typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(+v) ? +v : null;
+  const list = v => Array.isArray(v) ? v.filter(i => i && typeof i === 'object') : [];
+  const text = v => typeof v === 'string' ? v.slice(0, 10000) : '';
+  const map = new Map(), elements = [], flows = [], comments = [];
+  for (const e of list(d.elements)) {
+    const x = num(e.x), y = num(e.y);
+    if (!Object.hasOwn(TYPES, e.type) || x === null || y === null) continue;
+    const t = TYPES[e.type], w = num(e.w), h = num(e.h), id = uid('e_');
+    map.set(String(e.id), id);
+    elements.push({ id, type: e.type, x, y, w: w > 0 ? w : t.w, h: h > 0 ? h : t.h, label: text(e.label) });
+  }
+  for (const f of list(d.flows)) {
+    const from = map.get(String(f.from)), to = map.get(String(f.to));
+    if (!from || !to || from === to) continue;
+    const n = { id: uid('f_'), from, to };
+    if (Object.hasOwn(SIDE_DIR, f.fromSide)) n.fromSide = f.fromSide;
+    if (Object.hasOwn(SIDE_DIR, f.toSide)) n.toSide = f.toSide;
+    if (f.style === 'secondary') n.style = 'secondary';
+    flows.push(n);
+  }
+  // The server signs every new comment with the current user, so keep the name of another
+  // author in the text. Compare names: user ids differ between installations.
+  const now = new Date().toISOString(), author = { id: ME.id, name: ME.name };
+  const message = (m, prefix) => {
+    const who = text(m.author?.name);
+    return { id: uid(prefix), text: (who && who !== ME.name ? `[${who}] ` : '') + text(m.text), created: now, author };
+  };
+  for (const c of list(d.comments)) {
+    const x = num(c.x), y = num(c.y), ox = num(c.ox), oy = num(c.oy);
+    if (x === null || y === null || !text(c.text)) continue;
+    const n = { ...message(c, 'c_'), x, y };
+    const target = c.attachedTo && map.get(String(c.attachedTo));
+    if (target && ox !== null && oy !== null) Object.assign(n, { attachedTo: target, ox, oy });
+    const replies = list(c.replies).filter(r => text(r.text)).map(r => message(r, 'r_'));
+    if (replies.length) n.replies = replies;
+    comments.push(n);
+  }
+  return { elements, flows, comments };
+}
+
+const BPMN_TYPES = {
+  startEvent: 'startEvent', endEvent: 'endEvent', intermediateThrowEvent: 'intermediateEvent',
+  intermediateCatchEvent: 'intermediateEvent', boundaryEvent: 'intermediateEvent',
+  task: 'task', sendTask: 'task', receiveTask: 'task', userTask: 'userTask', manualTask: 'userTask',
+  serviceTask: 'serviceTask', scriptTask: 'serviceTask', businessRuleTask: 'serviceTask',
+  subProcess: 'subProcess', adHocSubProcess: 'subProcess', transaction: 'subProcess', callActivity: 'subProcess',
+  exclusiveGateway: 'exclusiveGateway', eventBasedGateway: 'exclusiveGateway',
+  parallelGateway: 'parallelGateway', inclusiveGateway: 'inclusiveGateway', complexGateway: 'inclusiveGateway',
+  dataObjectReference: 'dataObject', dataStoreReference: 'dataStore',
+  textAnnotation: 'textAnnotation', participant: 'pool',
+};
+
+/** BPMN 2.0 XML → { data, notes }; positions come from its diagram part (BPMNDI). */
+function parseBpmn(doc) {
+  const all = (tag, root = doc) => [...root.getElementsByTagNameNS('*', tag)];
+  const child = (n, tag) => [...n.children].find(c => c.localName === tag);
+  const plane = all('BPMNPlane')[0];                      // further planes = insides of collapsed subprocesses
+  const bounds = new Map();
+  for (const s of plane ? all('BPMNShape', plane) : []) {
+    const b = child(s, 'Bounds');
+    if (b) bounds.set(s.getAttribute('bpmnElement'), b);
+  }
+  if (!bounds.size) throw new ImportError('Soubor BPMN neobsahuje rozmístění prvků');
+
+  const elements = [], flows = [];
+  let named = 0, lanes = 0;
+  for (const n of doc.getElementsByTagName('*')) {
+    const id = n.getAttribute('id'), tag = n.localName;
+    if (Object.hasOwn(BPMN_TYPES, tag) && bounds.has(id)) {
+      const b = bounds.get(id);
+      let type = BPMN_TYPES[tag];
+      if (type === 'intermediateEvent') {
+        if (child(n, 'timerEventDefinition')) type = 'timerEvent';
+        else if (child(n, 'messageEventDefinition')) type = 'messageEvent';
+      }
+      const label = tag === 'textAnnotation' ? child(n, 'text')?.textContent : n.getAttribute('name');
+      elements.push({ id, type, label: label || '', x: b.getAttribute('x'), y: b.getAttribute('y'), w: b.getAttribute('width'), h: b.getAttribute('height') });
+    } else if (tag === 'sequenceFlow' || tag === 'messageFlow' || tag === 'association') {
+      flows.push({ from: n.getAttribute('sourceRef'), to: n.getAttribute('targetRef') });
+      if (n.getAttribute('name')) named++;
+    } else if (tag === 'dataInputAssociation') {
+      flows.push({ from: child(n, 'sourceRef')?.textContent.trim(), to: n.parentNode.getAttribute('id') });
+    } else if (tag === 'dataOutputAssociation') {
+      flows.push({ from: n.parentNode.getAttribute('id'), to: child(n, 'targetRef')?.textContent.trim() });
+    } else if (tag === 'lane') lanes++;
+  }
+  const notes = [];
+  if (named) notes.push(`popisky spojnic (${named})`);
+  if (lanes) notes.push(`dráhy uvnitř poolů (${lanes})`);
+  return { data: { elements, flows }, notes };
+}
+
+/** File text → { name, data, notes }; throws ImportError with a message for the user. */
+function parseImport(text, fileName) {
+  let name = fileName.replace(/\.(json|bpmn|xml)$/i, ''), raw, notes = [];
+  text = text.replace(/^﻿/, '').trim();
+  if (text.startsWith('<')) {
+    const doc = new DOMParser().parseFromString(text, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) throw new ImportError('Soubor XML je poškozený');
+    if (doc.documentElement.localName !== 'definitions') throw new ImportError('Soubor není BPMN 2.0. Importovat lze .json a .bpmn');
+    ({ data: raw, notes } = parseBpmn(doc));
+  } else {
+    let j;
+    try { j = JSON.parse(text); } catch { throw new ImportError('Soubor není platný JSON ani BPMN'); }
+    raw = j?.data ?? j;
+    if (!Array.isArray(raw?.elements)) throw new ImportError('Soubor není export z FlowArchitectu');
+    if (typeof j.name === 'string' && j.name.trim()) name = j.name.trim();
+  }
+  const data = sanitizeImport(raw);
+  if (!data.elements.length) throw new ImportError('V souboru nejsou žádné prvky k importu');
+  return { name: name.slice(0, 255), data, notes };
+}
+
+function importCmd() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json,.bpmn,.xml,application/json,application/xml,text/xml';
+  input.addEventListener('change', async () => {
+    const file = input.files[0];
+    if (!file) return;
+    try {
+      if (file.size > IMPORT_MAX) throw new ImportError('Soubor je větší než 5 MB');
+      openImportDialog(parseImport(await file.text(), file.name), file.name);
+    } catch (e) {
+      if (!(e instanceof ImportError)) console.error(e);
+      toast(e instanceof ImportError ? e.message : 'Import se nepodařil');
+    }
+  });
+  input.click();
+}
+
+function openImportDialog(imp, fileName) {
+  const dlg = document.createElement('dialog');
+  dlg.id = 'import-dialog';
+  dlg.setAttribute('aria-labelledby', 'import-title');
+  dlg.innerHTML = `<h2 id="import-title">Kam diagram importovat?</h2>
+    <p class="imp-file"></p><p class="imp-notes" hidden></p>
+    <button class="imp-opt" data-to="current"><strong>Do stávajícího plátna</strong><small>Přidá se pod současný obsah, nic se nepřepíše</small></button>
+    <button class="imp-opt" data-to="new"><strong>Do nového plátna</strong><small>Vytvoří nový diagram a otevře ho v nové záložce</small></button>
+    <div class="imp-actions"><button class="btn" data-to="">Zrušit</button></div>`;
+  $('.imp-file', dlg).textContent = `${fileName} · prvky: ${imp.data.elements.length}, spojnice: ${imp.data.flows.length}`
+    + (imp.data.comments.length ? `, komentáře: ${imp.data.comments.length}` : '');
+  if (imp.notes.length) {
+    $('.imp-notes', dlg).hidden = false;
+    $('.imp-notes', dlg).textContent = 'Nepřenese se: ' + imp.notes.join(', ') + '.';
+  }
+  // Keep canvas shortcuts (Delete, ⌘V, …) away while the dialog is open.
+  for (const t of ['keydown', 'copy', 'cut', 'paste']) dlg.addEventListener(t, ev => ev.stopPropagation());
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-to]');
+    if (!btn) return;
+    dlg.close();
+    dlg.remove();                                         // the close event is late once a new tab takes focus
+    if (btn.dataset.to === 'current') importIntoCurrent(imp);
+    else if (btn.dataset.to === 'new') importIntoNew(imp);
+  });
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
+
+/** Add the imported diagram below the current content, as one undo step. */
+function importIntoCurrent({ data }) {
+  if (editor) closeEditor(true);
+  const cur = contentBounds(), add = contentBounds(data.elements);
+  const dx = cur ? snap(cur.x - add.x) : 0, dy = cur ? snap(cur.y + cur.h + 80 - add.y) : 0;
+  pushHistory();
+  for (const i of [...data.elements, ...data.comments]) { i.x += dx; i.y += dy; }
+  state.elements.push(...data.elements);
+  state.flows.push(...data.flows);
+  state.comments.push(...data.comments);
+  selection = new Set(data.elements.map(e => e.id));
+  changed();
+  zoomToFit();
+  toast('Import dokončen');
+}
+
+/** Save the imported diagram under a fresh address and open it in a new tab. */
+async function importIntoNew({ name, data }) {
+  // Open the tab synchronously so the popup blocker allows it.
+  const win = window.open('about:blank', '_blank');
+  const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const slug = [...crypto.getRandomValues(new Uint32Array(12))].map(n => abc[n % 62]).join('');   // like new_slug() in db.php
+  try {
+    const r = await fetch('/api.php?d=' + slug, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, data }),
+    });
+    if (r.status === 401) { win?.close(); toLogin(); return; }
+    if (!r.ok) throw new Error(r.status);
+    if (win) win.location.href = '/d/' + slug; else location.href = '/d/' + slug;
+  } catch (e) {
+    console.error(e);
+    win?.close();
+    toast('Import se nepodařil');
   }
 }
 
