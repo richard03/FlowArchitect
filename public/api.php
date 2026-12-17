@@ -123,11 +123,13 @@ function refresh_author_names(array $comments): array {
     return $comments;
 }
 
+/** A diagram as stored, or null if it doesn't exist; a deleted one has 'deleted' => true and no data. */
 function load_diagram(string $slug): ?array {
-    $st = db()->prepare('SELECT name, data, updated_at FROM diagrams WHERE slug = ?');
+    $st = db()->prepare('SELECT name, data, updated_at, created_by, deleted_at IS NOT NULL AS deleted FROM diagrams WHERE slug = ?');
     $st->execute([$slug]);
     $row = $st->fetch();
     if (!$row) return null;
+    $row['deleted'] = (bool)$row['deleted'];
     $row['data'] = json_decode($row['data'], true) ?: [];
     return $row;
 }
@@ -142,12 +144,12 @@ if (($_GET['action'] ?? '') === 'create') {
     $name = mb_substr(trim((string)($body['name'] ?? '')), 0, 255) ?: 'Nový diagram';
     try {
         $src = load_diagram($from);
-        if (!$src) respond(404, ['error' => 'Zdrojový diagram neexistuje']);
-        $st = db()->prepare('INSERT INTO diagrams (slug, name, data, last_viewed_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)');
+        if (!$src || $src['deleted']) respond(404, ['error' => 'Zdrojový diagram neexistuje']);
+        $st = db()->prepare('INSERT INTO diagrams (slug, name, data, created_by, last_viewed_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)');
         for ($i = 0; $i < 5; $i++) {
             $slug = new_slug();
             try {
-                $st->execute([$slug, $name, json_encode($src['data'], JSON_UNESCAPED_UNICODE)]);
+                $st->execute([$slug, $name, json_encode($src['data'], JSON_UNESCAPED_UNICODE), $user['id']]);
                 respond(201, ['slug' => $slug]);
             } catch (PDOException $e) {
                 if ($e->errorInfo[1] !== 1062) throw $e; // retry only on duplicate slug
@@ -160,6 +162,39 @@ if (($_GET['action'] ?? '') === 'create') {
     }
 }
 
+// GET /api.php?action=mine  → diagrams created by the signed-in user, last edited first (File › Moje diagramy).
+if (($_GET['action'] ?? '') === 'mine') {
+    try {
+        $st = db()->prepare('SELECT slug, name, UNIX_TIMESTAMP(created_at) AS created, UNIX_TIMESTAMP(updated_at) AS updated FROM diagrams
+                             WHERE created_by = ? AND deleted_at IS NULL ORDER BY updated_at DESC');
+        $st->execute([$user['id']]);
+        respond(200, ['diagrams' => $st->fetchAll()]);
+    } catch (Throwable $e) {
+        error_log('api.php mine: ' . $e->getMessage());
+        respond(500, ['error' => 'Chyba serveru']);
+    }
+}
+
+// POST /api.php?action=delete  {slug}  → deletes a diagram; only its creator may.
+// The content is erased, the row stays as a marker so open tabs can't save the diagram back.
+if (($_GET['action'] ?? '') === 'delete') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') respond(405, ['error' => 'Metoda není povolena']);
+    $body = json_decode((string)file_get_contents('php://input'), true);
+    $slug = (string)($body['slug'] ?? '');
+    if (!preg_match(SLUG_PATTERN, $slug)) respond(400, ['error' => 'Neplatný identifikátor diagramu']);
+    try {
+        $row = load_diagram($slug);
+        if (!$row || $row['deleted']) respond(404, ['error' => 'Diagram neexistuje']);
+        if ((int)$row['created_by'] !== $user['id']) respond(403, ['error' => 'Smazat diagram může jen ten, kdo ho založil']);
+        db()->prepare("UPDATE diagrams SET name = '', data = '{}', deleted_at = CURRENT_TIMESTAMP WHERE slug = ? AND created_by = ?")
+            ->execute([$slug, $user['id']]);
+        respond(200, ['ok' => true]);
+    } catch (Throwable $e) {
+        error_log('api.php delete: ' . $e->getMessage());
+        respond(500, ['error' => 'Chyba serveru']);
+    }
+}
+
 $slug = (string)($_GET['d'] ?? '');
 if (!preg_match(SLUG_PATTERN, $slug)) respond(400, ['error' => 'Neplatný identifikátor diagramu']);
 
@@ -168,11 +203,13 @@ try {
         case 'GET':
             if (isset($_GET['comments'])) {   // lightweight poll for other people's comments and replies
                 $row = load_diagram($slug);
+                if ($row && $row['deleted']) respond(410, ['error' => 'Diagram byl smazán']);
                 $list = is_array($row['data']['comments'] ?? null) ? $row['data']['comments'] : [];
                 respond(200, ['comments' => refresh_author_names($list)]);
             }
             $row = load_diagram($slug);
             if (!$row) respond(200, ['slug' => $slug, 'name' => 'Nový diagram', 'data' => null]);
+            if ($row['deleted']) respond(410, ['error' => 'Diagram byl smazán']);
             // Record the view; "updated_at = updated_at" stops the ON UPDATE auto-timestamp,
             // so updated_at keeps meaning "last edited".
             db()->prepare('UPDATE diagrams SET last_viewed_at = CURRENT_TIMESTAMP, updated_at = updated_at WHERE slug = ?')
@@ -188,9 +225,11 @@ try {
             $data = $body['data'];
             $pdo = db();
             $pdo->beginTransaction();
-            $st = $pdo->prepare('SELECT data FROM diagrams WHERE slug = ? FOR UPDATE');
+            $st = $pdo->prepare('SELECT data, deleted_at FROM diagrams WHERE slug = ? FOR UPDATE');
             $st->execute([$slug]);
-            $old = json_decode((string)($st->fetchColumn() ?: '{}'), true) ?: [];
+            $cur = $st->fetch() ?: [];
+            if (!empty($cur['deleted_at'])) { $pdo->rollBack(); respond(410, ['error' => 'Diagram byl smazán']); }
+            $old = json_decode((string)($cur['data'] ?? '{}'), true) ?: [];
             $data['comments'] = merge_comments(
                 is_array($old['comments'] ?? null) ? $old['comments'] : [],
                 is_array($data['comments'] ?? null) ? $data['comments'] : [],
@@ -198,9 +237,10 @@ try {
             );
             $pdo->prepare(
                 // VALUES(col) instead of the "AS new" row alias: MariaDB has no row alias.
-                'INSERT INTO diagrams (slug, name, data, last_viewed_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                // created_by is set only by the first save (the insert), so the creator never changes.
+                'INSERT INTO diagrams (slug, name, data, created_by, last_viewed_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
                  ON DUPLICATE KEY UPDATE name = VALUES(name), data = VALUES(data), last_viewed_at = CURRENT_TIMESTAMP'
-            )->execute([$slug, $name, json_encode($data, JSON_UNESCAPED_UNICODE)]);
+            )->execute([$slug, $name, json_encode($data, JSON_UNESCAPED_UNICODE), $user['id']]);
             $pdo->commit();
             respond(200, ['ok' => true, 'comments' => refresh_author_names($data['comments'])]);
 

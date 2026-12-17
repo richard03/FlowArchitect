@@ -284,13 +284,13 @@ body.comments-open #status { right: 324px; }
 a.mi { text-decoration: none; }
 
 /* Import: current canvas or a new one? */
-#import-dialog {
+#import-dialog, #mine-dialog {
   width: 380px; max-width: calc(100vw - 32px); padding: 18px; border: 1px solid var(--border); border-radius: 12px;
   background: var(--panel); color: var(--text); font-family: var(--font); font-size: 13px; box-shadow: var(--shadow);
 }
-#import-dialog::backdrop { background: rgba(24,24,27,.35); }
-#import-dialog h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
-#import-dialog p { margin: 0 0 12px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+#import-dialog::backdrop, #mine-dialog::backdrop { background: rgba(24,24,27,.35); }
+#import-dialog h2, #mine-dialog h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+#import-dialog p, #mine-dialog p { margin: 0 0 12px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 #import-dialog .imp-notes { color: #b45309; }
 .imp-opt {
   display: block; width: 100%; margin-bottom: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
@@ -300,6 +300,19 @@ a.mi { text-decoration: none; }
 .imp-opt strong { display: block; font-weight: 600; }
 .imp-opt small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
 .imp-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+#mine-dialog { width: 460px; }
+.mine-list { max-height: min(420px, 60vh); overflow-y: auto; margin: 0 -6px 8px; }
+.mine-empty { padding: 14px 6px; font-size: 12px; color: var(--muted); }
+.mine-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; }
+.mine-row:hover { background: var(--hover); }
+.mine-open { flex: 1; min-width: 0; padding: 4px 0; color: inherit; text-decoration: none; }
+.mine-open .name { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mine-open small { display: block; margin-top: 1px; font-size: 11px; color: var(--muted); }
+.mine-row.current .name::after { content: ' •'; color: var(--accent); }
+.mine-del { flex: none; visibility: hidden; }
+.mine-row:hover .mine-del, .mine-del:focus-visible, .mine-del.armed { visibility: visible; }
+.mine-del.armed { background: #dc2626; color: #fff; }
+.mine-del.armed:hover { background: #b91c1c; }
 
 /* ---------- Signed-in user & comment authors ---------- */
 .avatar {

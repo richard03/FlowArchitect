@@ -60,6 +60,7 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
         <button class="mi" data-cmd="new"><span>New</span><kbd>nová záložka</kbd></button>
         <button class="mi" data-cmd="duplicate"><span>Duplicate</span></button>
         <button class="mi" data-cmd="import"><span>Import…</span><kbd>.json, .bpmn</kbd></button>
+        <button class="mi" data-cmd="my-diagrams"><span>Moje diagramy…</span></button>
         <div class="mi has-sub">
           <span>Export</span><span class="chev">›</span>
           <div class="menu-pop sub">

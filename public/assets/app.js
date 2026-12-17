@@ -855,6 +855,7 @@ function syncComments() {
   }
 }
 let editSeq = 0, saving = false;
+let deletedDoc = false;                               // deleted by its creator: nothing is saved any more
 function changed() { editSeq++; syncComments(); render(); save(); }
 
 /**
@@ -875,7 +876,7 @@ function applyRemoteComments(list) {
 
 // Poll for other people's comments and replies while the tab is visible.
 setInterval(async () => {
-  if (document.hidden || saveTimer || saving) return;
+  if (document.hidden || saveTimer || saving || deletedDoc) return;
   const seq = editSeq;
   try {
     const r = await fetch(API + '&comments=1');
@@ -887,7 +888,16 @@ setInterval(async () => {
 
 let saveTimer = null;
 function setStatus(text, cls = '') { statusEl.textContent = text; statusEl.className = 'panel ' + cls; }
+/** The diagram was deleted (here or elsewhere): stop saving, so it can't come back. */
+function markDeleted() {
+  deletedDoc = true;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  localStorage.setItem('fa-recent', JSON.stringify(getRecent().filter(r => r.slug !== diagramId)));
+  setStatus('Diagram byl smazán – změny se neukládají', 'error');
+}
 function save() {
+  if (deletedDoc) { markDeleted(); return; }
   setStatus('Ukládám…', 'saving');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(doSave, 600);
@@ -900,6 +910,7 @@ async function doSave() {
   try {
     const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload() });
     if (r.status === 401) { setStatus('Přihlášení vypršelo', 'error'); toLogin(); return; }
+    if (r.status === 410) { markDeleted(); return; }
     if (!r.ok) throw new Error(r.status);
     const j = await r.json().catch(() => ({}));
     // The server merges comments (authors, other people's replies) – adopt its version if nothing changed meanwhile.
@@ -913,7 +924,7 @@ async function doSave() {
   }
 }
 window.addEventListener('beforeunload', () => {
-  if (saveTimer) navigator.sendBeacon(API, new Blob([payload()], { type: 'application/json' }));
+  if (saveTimer && !deletedDoc) navigator.sendBeacon(API, new Blob([payload()], { type: 'application/json' }));
 });
 
 let viewTimer = null;
@@ -953,6 +964,7 @@ async function load() {
   try {
     const r = await fetch(API);
     if (r.status === 401) { toLogin(); return; }
+    if (r.status === 410) { state = normalize(null); docNameInput.value = ''; render(); markDeleted(); return; }
     if (!r.ok) throw new Error(r.status);
     const j = await r.json();
     docName = j.name || 'Nový diagram';
@@ -2113,6 +2125,7 @@ function runCommand(cmd) {
     case 'new': window.open('/new', '_blank'); break;
     case 'duplicate': duplicateDiagram(); break;
     case 'import': importCmd(); break;
+    case 'my-diagrams': openMyDiagrams(); break;
     case 'undo': undo(); break;
     case 'redo': redo(); break;
     case 'cut': copyCmd(true); break;
@@ -2365,6 +2378,80 @@ async function importIntoNew({ name, data }) {
     console.error(e);
     win?.close();
     toast('Import se nepodařil');
+  }
+}
+
+/* ---------- My diagrams ---------- */
+// Diagrams the signed-in user created (server: created_by), with open and delete.
+async function openMyDiagrams() {
+  const dlg = document.createElement('dialog');
+  dlg.id = 'mine-dialog';
+  dlg.setAttribute('aria-labelledby', 'mine-title');
+  dlg.innerHTML = `<h2 id="mine-title">Moje diagramy</h2>
+    <p class="mine-sub">Diagramy, které jste založili. Smazat je může jen jejich autor.</p>
+    <div class="mine-list"><div class="mine-empty">Načítám…</div></div>
+    <div class="imp-actions"><button class="btn" data-close>Zavřít</button></div>`;
+  for (const t of ['keydown', 'copy', 'cut', 'paste']) dlg.addEventListener(t, ev => ev.stopPropagation());
+  dlg.addEventListener('close', () => dlg.remove());
+  $('[data-close]', dlg).addEventListener('click', () => dlg.close());
+  document.body.appendChild(dlg);
+  dlg.showModal();
+
+  const host = $('.mine-list', dlg);
+  const empty = text => { host.innerHTML = '<div class="mine-empty"></div>'; $('.mine-empty', host).textContent = text; };
+  let list;
+  try {
+    const r = await fetch('/api.php?action=mine');
+    if (r.status === 401) { toLogin(); return; }
+    if (!r.ok) throw new Error(r.status);
+    list = (await r.json()).diagrams || [];
+  } catch (e) {
+    empty('Seznam se nepodařilo načíst');
+    return;
+  }
+  if (!list.length) { empty('Zatím jste nezaložili žádný diagram'); return; }
+  host.replaceChildren();
+  for (const d of list) {
+    const row = document.createElement('div');
+    row.className = 'mine-row' + (d.slug === diagramId ? ' current' : '');
+    row.innerHTML = `<a class="mine-open"><span class="name"></span><small></small></a>
+      <button class="btn btn-danger mine-del" type="button">Smazat</button>`;
+    const a = $('.mine-open', row);
+    a.href = '/d/' + d.slug;
+    a.title = d.name;
+    $('.name', a).textContent = d.name || 'Bez názvu';
+    $('small', a).textContent = (d.slug === diagramId ? 'otevřený · ' : '') + 'upraveno ' + timeAgo(d.updated * 1000);
+    const del = $('.mine-del', row);
+    let armed = false;
+    del.addEventListener('click', async () => {
+      if (!armed) {                                       // two clicks instead of a blocking confirm()
+        armed = true;
+        del.textContent = 'Opravdu smazat?';
+        del.classList.add('armed');
+        setTimeout(() => { if (armed && del.isConnected && !del.disabled) { armed = false; del.textContent = 'Smazat'; del.classList.remove('armed'); } }, 4000);
+        return;
+      }
+      del.disabled = true;
+      try {
+        const r = await fetch('/api.php?action=delete', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slug: d.slug }),
+        });
+        if (r.status === 401) { toLogin(); return; }
+        if (!r.ok && r.status !== 404) throw new Error(r.status);
+        localStorage.setItem('fa-recent', JSON.stringify(getRecent().filter(x => x.slug !== d.slug)));
+        if (d.slug === diagramId) { markDeleted(); dlg.close(); location.assign('/'); return; }
+        row.remove();
+        if (!host.children.length) empty('Zatím jste nezaložili žádný diagram');
+        toast('Diagram smazán');
+      } catch (e) {
+        del.disabled = false;
+        armed = false;
+        del.textContent = 'Smazat';
+        del.classList.remove('armed');
+        toast('Smazání se nepodařilo');
+      }
+    });
+    host.appendChild(row);
   }
 }
 
