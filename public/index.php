@@ -117,6 +117,7 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
     <div class="menu-pop">
       <div class="user-card"><span class="avatar lg" id="me-avatar-lg"></span><span><strong><?= htmlspecialchars($me['name']) ?></strong><small><?= htmlspecialchars($me['email']) ?></small></span></div>
       <div class="sep"></div>
+      <button class="mi" data-cmd="connect-ai"><span>Připojit AI (MCP)…</span></button>
       <form method="post" action="/logout"><button class="mi" type="submit"><span>Odhlásit se</span></button></form>
     </div>
   </div>

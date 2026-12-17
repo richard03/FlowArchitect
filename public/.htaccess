@@ -5,6 +5,9 @@ Options -Indexes
 DirectoryIndex router.php
 
 RewriteEngine On
+# PHP behind CGI/FastCGI doesn't get the Authorization header by itself; /mcp needs it.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 # Existing files (assets, api.php, health.php) are served directly.
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteRule ^ router.php [L,QSA]

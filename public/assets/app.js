@@ -874,7 +874,51 @@ function applyRemoteComments(list) {
   if (wasComposing) focusComposer();
 }
 
-// Poll for other people's comments and replies while the tab is visible.
+/* Other tabs, other people and AI clients (MCP) may change the same diagram. `rev` is the server's revision this
+   tab is based on and `synced` the content at that point, so that only real local edits are merged into newer content. */
+let rev = 0, synced = { name: docName, data: state };
+const markSynced = (r, json) => { rev = r; synced = JSON.parse(json); };
+const adoptComments = list => { applyRemoteComments(list); synced.data.comments = JSON.parse(JSON.stringify(state.comments)); };
+const interacting = () => !!(drag || editor || commentDrag || commentPop?.editing);
+
+/** Remote list with the local additions, changes and deletions (compared with `base`) applied to it. */
+function mergeList(base, local, remote) {
+  const byId = list => new Map(list.map(i => [i.id, i]));
+  const B = byId(base), L = byId(local), R = byId(remote);
+  const edited = i => JSON.stringify(i) !== JSON.stringify(B.get(i.id));      // true for additions as well
+  return [
+    ...remote.filter(i => L.has(i.id) || !B.has(i.id)).map(i => { const l = L.get(i.id); return l && edited(l) ? l : i; }),
+    ...local.filter(i => !R.has(i.id) && edited(i)),
+  ];
+}
+
+/** Take over a newer version from the server, keeping unsaved local edits. One undo step. */
+function applyRemote(j) {
+  const remote = { name: j.name || 'Nový diagram', data: normalize(j.data) };
+  const before = snapshot();
+  const merged = normalize({
+    elements: mergeList(synced.data.elements, state.elements, remote.data.elements),
+    flows: mergeList(synced.data.flows, state.flows, remote.data.flows),
+    comments: mergeList(synced.data.comments, state.comments, remote.data.comments),
+  });
+  if (docName === synced.name && document.activeElement !== docNameInput) {
+    docName = docNameInput.value = remote.name;
+    document.title = docName + ' – FlowArchitect';
+  }
+  const shape = d => JSON.stringify([d.elements, d.flows]);
+  if (shape(merged) !== shape(state)) { undoStack.push(before); redoStack = []; }
+  markSynced(j.rev, JSON.stringify(remote));
+  state = merged;
+  const ids = new Set([...state.elements, ...state.flows].map(i => i.id));
+  selection = new Set([...selection].filter(id => ids.has(id)));
+  if (commentPop?.id && !state.comments.some(c => c.id === commentPop.id)) commentPop = null;
+  const wasComposing = document.activeElement?.closest?.('.cp-compose');
+  syncComments();
+  render();
+  if (wasComposing && commentPop) focusComposer();
+}
+
+// Poll for changes made elsewhere while the tab is visible.
 setInterval(async () => {
   if (document.hidden || saveTimer || saving || deletedDoc) return;
   const seq = editSeq;
@@ -882,7 +926,14 @@ setInterval(async () => {
     const r = await fetch(API + '&comments=1');
     if (!r.ok) return;
     const j = await r.json();
-    if (seq === editSeq && !saveTimer && !saving) applyRemoteComments(j.comments);
+    const idle = () => seq === editSeq && !saveTimer && !saving;
+    if (!idle()) return;
+    if (j.rev === rev) { adoptComments(j.comments); return; }
+    if (interacting()) return;                            // next time
+    const full = await fetch(API);
+    if (!full.ok) return;
+    const doc = await full.json();
+    if (doc.data && idle() && !interacting()) applyRemote(doc);
   } catch {}
 }, 15000);
 
@@ -902,19 +953,29 @@ function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(doSave, 600);
 }
-const payload = () => JSON.stringify({ name: docName, data: state });
+const payload = () => JSON.stringify({ name: docName, data: state, rev });
 async function doSave() {
   saveTimer = null;
   const seq = editSeq;
   saving = true;
+  const body = payload();
   try {
-    const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload() });
+    const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
     if (r.status === 401) { setStatus('Přihlášení vypršelo', 'error'); toLogin(); return; }
     if (r.status === 410) { markDeleted(); return; }
+    if (r.status === 409) {                                // changed elsewhere meanwhile: merge and save again
+      const newer = await r.json();
+      if (interacting()) { if (!saveTimer) saveTimer = setTimeout(doSave, 600); return; }
+      applyRemote(newer);
+      clearTimeout(saveTimer);
+      saving = false;
+      return await doSave();
+    }
     if (!r.ok) throw new Error(r.status);
-    const j = await r.json().catch(() => ({}));
+    const j = await r.json();
+    markSynced(j.rev, body);
     // The server merges comments (authors, other people's replies) – adopt its version if nothing changed meanwhile.
-    if (seq === editSeq && !saveTimer) applyRemoteComments(j.comments);
+    if (seq === editSeq && !saveTimer) adoptComments(j.comments);
     if (!saveTimer) setStatus('Uloženo');
     rememberRecent();
   } catch (e) {
@@ -970,6 +1031,7 @@ async function load() {
     docName = j.name || 'Nový diagram';
     if (j.data) { state = normalize(j.data); rememberRecent(); }
     else { state = sampleDiagram(); isNew = true; }
+    markSynced(j.rev, payload());
     setStatus('Uloženo');
   } catch (e) {
     setStatus('Nepodařilo se načíst diagram', 'error');
@@ -2126,6 +2188,7 @@ function runCommand(cmd) {
     case 'duplicate': duplicateDiagram(); break;
     case 'import': importCmd(); break;
     case 'my-diagrams': openMyDiagrams(); break;
+    case 'connect-ai': openConnectAi(); break;
     case 'undo': undo(); break;
     case 'redo': redo(); break;
     case 'cut': copyCmd(true); break;
@@ -2449,6 +2512,75 @@ async function openMyDiagrams() {
         del.textContent = 'Smazat';
         del.classList.remove('armed');
         toast('Smazání se nepodařilo');
+      }
+    });
+    host.appendChild(row);
+  }
+}
+
+/* ---------- AI clients (MCP) ---------- */
+/** How to connect Claude or another AI client, and the connections the user has approved. */
+async function openConnectAi() {
+  const dlg = document.createElement('dialog');
+  dlg.id = 'ai-dialog';
+  dlg.setAttribute('aria-labelledby', 'ai-title');
+  dlg.innerHTML = `<h2 id="ai-title">Připojit AI</h2>
+    <p>Claude nebo jiný klient s podporou MCP pak může vaše diagramy číst, zakládat i upravovat. Při připojení se přihlásíte a přístup potvrdíte.</p>
+    <p class="ai-label">Adresa MCP serveru (v Claude: Nastavení › Konektory › Přidat vlastní konektor)</p>
+    <div class="ai-copy"><code data-v="url"></code><button class="btn" type="button">Kopírovat</button></div>
+    <p class="ai-label">Claude Code</p>
+    <div class="ai-copy"><code data-v="cli"></code><button class="btn" type="button">Kopírovat</button></div>
+    <p class="ai-label">Připojené aplikace</p>
+    <div class="mine-list"><div class="mine-empty">Načítám…</div></div>
+    <div class="imp-actions"><button class="btn" data-close>Zavřít</button></div>`;
+  for (const t of ['keydown', 'copy', 'cut', 'paste']) dlg.addEventListener(t, ev => ev.stopPropagation());
+  dlg.addEventListener('close', () => dlg.remove());
+  $('[data-close]', dlg).addEventListener('click', () => dlg.close());
+  for (const row of dlg.querySelectorAll('.ai-copy')) {
+    const btn = $('button', row);
+    btn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText($('code', row).textContent); btn.textContent = 'Zkopírováno'; }
+      catch { getSelection().selectAllChildren($('code', row)); }
+    });
+  }
+  document.body.appendChild(dlg);
+  dlg.showModal();
+
+  const host = $('.mine-list', dlg);
+  const empty = text => { host.innerHTML = '<div class="mine-empty"></div>'; $('.mine-empty', host).textContent = text; };
+  let info;
+  try {
+    const r = await fetch('/api.php?action=connections');
+    if (r.status === 401) { toLogin(); return; }
+    if (!r.ok) throw new Error(r.status);
+    info = await r.json();
+  } catch (e) {
+    empty('Připojení se nepodařilo načíst');
+    return;
+  }
+  $('[data-v="url"]', dlg).textContent = info.url;
+  $('[data-v="cli"]', dlg).textContent = 'claude mcp add --transport http flowarchitect ' + info.url;
+  if (!info.connections.length) { empty('Zatím není připojená žádná aplikace'); return; }
+  host.replaceChildren();
+  for (const c of info.connections) {
+    const row = document.createElement('div');
+    row.className = 'mine-row';
+    row.innerHTML = '<div class="mine-open"><span class="name"></span><small></small></div><button class="btn btn-danger" type="button">Odpojit</button>';
+    $('.name', row).textContent = c.name;
+    $('small', row).textContent = c.used ? 'naposledy použito ' + timeAgo(c.used * 1000) : 'zatím nepoužito';
+    const btn = $('button', row);
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const r = await fetch('/api.php?action=disconnect', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: c.id }),
+        });
+        if (!r.ok) throw new Error(r.status);
+        row.remove();
+        if (!host.children.length) empty('Zatím není připojená žádná aplikace');
+      } catch (e) {
+        btn.disabled = false;
+        toast('Odpojení se nepodařilo');
       }
     });
     host.appendChild(row);

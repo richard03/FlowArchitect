@@ -33,6 +33,17 @@ switch ($path) {
     case '/logout':
         if ($_SERVER['REQUEST_METHOD'] !== 'POST') { header('Location: /', true, 302); exit; }
         auth_logout();
+
+    // MCP server for AI clients and the OAuth endpoints they sign in through.
+    case '/mcp':             require __DIR__ . '/../src/mcp.php'; mcp_handle();
+    case '/oauth/authorize': require __DIR__ . '/../src/oauth.php'; oauth_authorize();
+    case '/oauth/token':     require __DIR__ . '/../src/oauth.php'; oauth_token();
+    case '/oauth/register':  require __DIR__ . '/../src/oauth.php'; oauth_register();
+    case '/.well-known/oauth-protected-resource':
+    case '/.well-known/oauth-protected-resource/mcp':
+        require __DIR__ . '/../src/oauth.php'; oauth_resource_metadata();
+    case '/.well-known/oauth-authorization-server':
+        require __DIR__ . '/../src/oauth.php'; oauth_server_metadata();
 }
 
 // Existing static files and PHP scripts (assets, api.php, health.php) are served directly.
