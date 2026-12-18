@@ -38,6 +38,8 @@ function db(): PDO {
 }
 
 const SLUG_PATTERN = '/^[A-Za-z0-9]{12}$/';
+const IMAGE_ID_PATTERN = '/^[0-9a-f]{20}$/';
+const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 
 /** Random, unguessable diagram identifier (12 × base62 ≈ 71 bits). */
 function new_slug(): string {

@@ -61,8 +61,15 @@ const TYPES = {
   dataStore:         { name: 'Datové úložiště',   group: 'Data',     kind: 'data',    w: 50,  h: 50,  icon: [24, 22] },
   textAnnotation:    { name: 'Textová poznámka',  group: 'Ostatní',  kind: 'annotation', w: 140, h: 50, icon: [22, 22], resizable: true, text: 'Poznámka' },
   pool:              { name: 'Pool (účastník)',   group: 'Ostatní',  kind: 'pool',    w: 700, h: 250, icon: [32, 20], resizable: true, text: 'Účastník' },
+  // Not part of the process: free text and pictures for workshops. They can't be connected and aren't exported to BPMN.
+  heading:           { name: 'Nadpis',            group: 'Workshop', kind: 'text',    w: 320, h: 56,  icon: [24, 24], resizable: true, text: 'Nadpis', font: 28, lh: 34, bold: true },
+  text:              { name: 'Text',              group: 'Workshop', kind: 'text',    w: 220, h: 40,  icon: [24, 24], resizable: true, text: 'Text', font: 16, lh: 21 },
+  image:             { name: 'Obrázek',           group: 'Workshop', kind: 'image',   w: 240, h: 160, icon: [26, 22], resizable: true },
 };
-const MIN_SIZE = { activity: [60, 40], annotation: [40, 30], pool: [200, 80] };
+const MIN_SIZE = { activity: [60, 40], annotation: [40, 30], pool: [200, 80], text: [40, 20], image: [20, 20] };
+/** Kinds outside the process: no connections, no BPMN. */
+const FREE_KINDS = new Set(['text', 'image']);
+const isFree = e => FREE_KINDS.has(kindOf(e));
 
 /* ---------- State ---------- */
 let state = { elements: [], flows: [], comments: [] };
@@ -192,6 +199,19 @@ function drawShape(g, type, w, h, small = false) {
       el('path', { d: `M${b},0 H0 V${h} H${b}`, class: 'line' }, g);
       break;
     }
+    case 'heading': case 'text':
+      if (small) {
+        if (type === 'heading') el('path', { d: 'M4,5 H20 M12,5 V20', class: 'line thick' }, g);
+        else el('path', { d: 'M3,6 H21 M3,11 H21 M3,16 H15', class: 'line' }, g);
+      } else el('rect', { x: 0, y: 0, width: w, height: h, class: 'hit free-box' }, g);
+      break;
+    case 'image':
+      if (small) {
+        el('rect', { x: 0.5, y: 0.5, width: w - 1, height: h - 1, rx: 2, class: 'shape data' }, g);
+        el('path', { d: `M3,${h - 4} L10,${h - 12} L15,${h - 7} L18,${h - 10} L${w - 3},${h - 4} Z`, class: 'line' }, g);
+        el('circle', { cx: w - 7, cy: 7, r: 2.2, class: 'line' }, g);
+      } else el('rect', { x: 0, y: 0, width: w, height: h, class: 'hit free-box' }, g);
+      break;
     case 'pool':
       el('rect', { x: 0, y: 0, width: w, height: h, class: 'shape pool' }, g);
       el('rect', { x: 0, y: 0, width: small ? 8 : 30, height: h, class: 'pool-head' }, g);
@@ -201,6 +221,7 @@ function drawShape(g, type, w, h, small = false) {
 
 function drawLabel(g, e) {
   if (kindOf(e) === 'pool') g.querySelector('.pool-head')?.setAttribute('width', poolHeadW.get(e.id) || poolOwnHeadW(e));
+  if (kindOf(e) === 'image') { drawImage(g, e); return; }
   const text = e.label || '';
   if (!text || editor?.id === e.id) return;
   const LH = 19;
@@ -211,6 +232,12 @@ function drawLabel(g, e) {
       break;
     }
     case 'annotation': textBlock(g, wrap(text, e.w - 20), 10, 20, 'start', LH); break;
+    case 'text': {
+      const t = TYPES[e.type];
+      const tb = textBlock(g, freeTextLines(e), 4, 4 + t.font * 0.92, 'start', t.lh);
+      tb.setAttribute('class', 'label t-' + e.type);
+      break;
+    }
     case 'pool': {
       const { lines, PLH } = poolLabelLines(e);
       const headW = poolHeadW.get(e.id) || poolOwnHeadW(e);
@@ -222,6 +249,109 @@ function drawLabel(g, e) {
     default: textBlock(g, wrap(text, 140), e.w / 2, e.h + 18, 'middle', LH);
   }
 }
+
+/* ---------- Free text and pictures ---------- */
+/** Lines of a heading / text, wrapped to the box at its own font size. */
+function freeTextLines(e) {
+  const t = TYPES[e.type];
+  measureCtx.font = (t.bold ? '700 ' : '') + t.font + 'px ' + FONT;
+  const lines = wrap(e.label || '', Math.max(10, e.w - 8));
+  measureCtx.font = LABEL_PX + 'px ' + FONT;
+  return lines;
+}
+/** Height a heading / text needs for its wrapped label. */
+const freeTextHeight = e => Math.ceil(freeTextLines(e).length * TYPES[e.type].lh + TYPES[e.type].font * 0.5);
+
+const imageUrl = id => '/api.php?action=image&id=' + encodeURIComponent(id);
+const imageData = new Map();      // picture id → data: URL, for exports (a standalone SVG can't load other files)
+let inlineImages = false;
+function drawImage(g, e) {
+  if (!e.img) {
+    el('rect', { x: 0, y: 0, width: e.w, height: e.h, class: 'image-missing' }, g);
+    return;
+  }
+  const href = inlineImages ? imageData.get(e.img) : imageUrl(e.img);
+  if (href) el('image', { href, x: 0, y: 0, width: e.w, height: e.h, preserveAspectRatio: 'none' }, g);
+}
+/** Load the pictures of these elements as data: URLs before an export. */
+async function preloadImages(els = state.elements) {
+  const ids = [...new Set(els.filter(e => e.type === 'image' && e.img && !imageData.has(e.img)).map(e => e.img))];
+  await Promise.all(ids.map(async id => {
+    try {
+      const r = await fetch(imageUrl(id));
+      if (!r.ok) return;
+      const blob = await r.blob();
+      imageData.set(id, await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); }));
+    } catch {}
+  }));
+}
+
+/** Shrink big pictures before upload (max 2400 px, under the server's 5 MB). */
+async function prepareImage(file) {
+  const MAX_BYTES = 5 * 1024 * 1024, MAX_PX = 2400;
+  if (file.type === 'image/gif' && file.size <= MAX_BYTES) return file;          // keep animations
+  const bmp = await createImageBitmap(file);
+  const f = Math.min(1, MAX_PX / Math.max(bmp.width, bmp.height));
+  if (f === 1 && file.size <= 1.5 * 1024 * 1024 && /^image\/(png|jpeg|webp)$/.test(file.type)) return file;
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * f); c.height = Math.round(bmp.height * f);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  const enc = (type, q) => new Promise(res => c.toBlob(res, type, q));
+  let out = file.type === 'image/jpeg' ? await enc('image/jpeg', 0.88) : await enc('image/png');
+  if (out.size > MAX_BYTES || (out.type === 'image/png' && out.size > 2 * 1024 * 1024)) out = await enc('image/webp', 0.88);
+  if (!out || out.size > MAX_BYTES) out = await enc('image/jpeg', 0.8);
+  return out;
+}
+
+/** Upload pictures and put them on the canvas, the first one centred at `p` (world point). */
+async function insertImages(files, p) {
+  files = [...files].filter(f => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
+  if (!files.length) { toast('Podporované formáty jsou PNG, JPEG, GIF a WebP'); return; }
+  if (deletedDoc) return;
+  toast(files.length > 1 ? `Nahrávám obrázky (${files.length})…` : 'Nahrávám obrázek…');
+  const added = [];
+  for (const file of files) {
+    try {
+      const blob = await prepareImage(file);
+      const r = await fetch('/api.php?action=upload-image&d=' + diagramId, { method: 'POST', headers: { 'Content-Type': blob.type }, body: blob });
+      if (r.status === 401) { toLogin(); return; }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { toast(j.error || 'Obrázek se nepodařilo nahrát'); continue; }
+      // Fit into 480 × 360 at most, keep the aspect ratio.
+      const ratio = j.w / j.h || 1, f = Math.min(1, 480 / j.w, 360 / j.h);
+      const w = Math.max(20, Math.round(j.w * f)), h = Math.max(20, Math.round(w / ratio));
+      const off = added.length * 30;
+      added.push({ id: uid('e_'), type: 'image', img: j.id, ratio, x: snap(p.x - w / 2) + off, y: snap(p.y - h / 2) + off, w, h, label: '' });
+    } catch (e) {
+      console.error(e);
+      toast('Obrázek se nepodařilo nahrát');
+    }
+  }
+  if (!added.length) return;
+  pushHistory();
+  state.elements.push(...added);
+  selection = new Set(added.map(e => e.id));
+  setTool('select');
+  changed();
+  toast(added.length > 1 ? 'Obrázky vloženy' : 'Obrázek vložen');
+}
+function pickImages(p) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/png,image/jpeg,image/gif,image/webp';
+  input.multiple = true;
+  input.addEventListener('change', () => { if (input.files.length) insertImages(input.files, p); });
+  input.click();
+}
+const viewCenter = () => { const r = svg.getBoundingClientRect(); return toWorld({ clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }); };
+
+// Pictures dropped from the computer.
+svg.addEventListener('dragover', ev => { if ([...ev.dataTransfer.types].includes('Files')) ev.preventDefault(); });
+svg.addEventListener('drop', ev => {
+  if (!ev.dataTransfer.files.length) return;
+  ev.preventDefault();
+  insertImages(ev.dataTransfer.files, toWorld(ev));
+});
 
 /* ---------- Pool headers ---------- */
 /** Vertical pool label wrapped to the pool height. */
@@ -654,7 +784,7 @@ function renderOverlay() {
   if (showHandles) {
     const e = sel[0], t = TYPES[e.type];
     if (t.resizable) drawResizeHandles(e, k, pad);
-    if (t.kind !== 'pool' && !(drag && drag.mode === 'connect')) {
+    if (t.kind !== 'pool' && !FREE_KINDS.has(t.kind) && !(drag && drag.mode === 'connect')) {
       // One connector per side; dragging from it pins the flow to that side.
       const u = 1 / k, ANG = { e: 0, s: 90, w: 180, n: 270 };
       for (const side of ['n', 'e', 's', 'w']) {
@@ -1046,6 +1176,7 @@ async function load() {
 
 /* ---------- Mutations ---------- */
 function placeAt(type, p, avoidOverlap = false) {
+  if (type === 'image') { pickImages(p); return; }
   const t = TYPES[type];
   let x = snap(p.x - t.w / 2), y = snap(p.y - t.h / 2);
   if (avoidOverlap) while (state.elements.some(e => e.x === x && e.y === y)) { x += 20; y += 20; }
@@ -1055,7 +1186,7 @@ function placeAt(type, p, avoidOverlap = false) {
   selection = new Set([e.id]);
   setTool('select');
   changed();
-  if (t.kind === 'activity' || t.kind === 'annotation' || t.kind === 'pool') openEditor(e.id);
+  if (t.kind === 'activity' || t.kind === 'annotation' || t.kind === 'pool' || t.kind === 'text') openEditor(e.id);
 }
 
 function deleteSelection() {
@@ -1192,6 +1323,8 @@ document.addEventListener('paste', ev => {
   if (clipTargetIsText(ev)) return;
   const text = ev.clipboardData.getData('text/plain');
   const data = parseClip(text);
+  const files = [...ev.clipboardData.files].filter(f => f.type.startsWith('image/'));
+  if (!data && files.length) { ev.preventDefault(); insertImages(files, lastPointer || viewCenter()); return; }
   if (!data) return;
   ev.preventDefault();
   if (text !== lastClipText) { lastClipText = text; pasteCount = 0; }
@@ -1223,6 +1356,9 @@ function nudge(dx, dy) {
 }
 
 /* ---------- Canvas pointer interaction ---------- */
+let lastPointer = null;   // world point under the mouse, where pasted pictures go
+svg.addEventListener('pointermove', ev => { lastPointer = toWorld(ev); });
+svg.addEventListener('pointerleave', () => { lastPointer = null; });
 function setCursor() {
   const t = spaceDown ? 'hand' : tool;
   svg.setAttribute('class', `tool-${t}${drag && drag.mode === 'pan' ? ' panning' : ''}`);
@@ -1371,6 +1507,11 @@ svg.addEventListener('pointermove', ev => {
       if (dir.includes('s')) e.h = Math.max(mh, snap(bottom + dy) - b.y);
       if (dir.includes('w')) { e.x = Math.min(snap(b.x + dx), right - mw); e.w = right - e.x; }
       if (dir.includes('n')) { e.y = Math.min(snap(b.y + dy), bottom - mh); e.h = bottom - e.y; }
+      if (kindOf(e) === 'image' && e.ratio && dir.length === 2) {
+        e.w = Math.max(mw, Math.round(e.w)); e.h = Math.max(mh, Math.round(e.w / e.ratio));
+        if (dir.includes('w')) e.x = right - e.w;
+        if (dir.includes('n')) e.y = bottom - e.h;
+      }
       renderElements(); renderFlows(); renderOverlay(); positionComments(); scheduleMinimap();
       break;
     }
@@ -1382,7 +1523,7 @@ svg.addEventListener('pointermove', ev => {
       const tid = hit?.dataset.id;
       const f = drag.mode === 'endpoint' && getFlow(drag.flow);
       const other = drag.mode === 'connect' ? drag.from : drag.end === 'from' ? f.to : f.from;
-      drag.target = tid && tid !== other && kindOf(getEl(tid)) !== 'pool' ? tid : null;
+      drag.target = tid && tid !== other && kindOf(getEl(tid)) !== 'pool' && !isFree(getEl(tid)) ? tid : null;
       drag.side = drag.target ? nearestSide(getEl(drag.target), p) : null;
       renderOverlay();
       break;
@@ -1460,10 +1601,10 @@ svg.addEventListener('dblclick', ev => {
 /* ---------- Inline label editor ---------- */
 function openEditor(id) {
   const e = getEl(id);
-  if (!e) return;
+  if (!e || kindOf(e) === 'image') return;
   if (editor) closeEditor(true);
   const ta = document.createElement('textarea');
-  ta.className = 'label-editor kind-' + kindOf(e);
+  ta.className = 'label-editor kind-' + kindOf(e) + ' type-' + e.type;
   ta.value = e.label || '';
   ta.spellcheck = false;
   document.body.appendChild(ta);
@@ -1488,8 +1629,9 @@ function positionEditor() {
   const kind = kindOf(e);
   if (kind === 'event' || kind === 'gateway' || kind === 'data') { bx = e.x + e.w / 2 - 80; by = e.y + e.h + 4; bw = 160; bh = 44; }
   else if (kind === 'pool') { bx = e.x + 36; by = e.y + 6; bw = Math.min(260, e.w - 42); bh = 26; }
-  const fs = LABEL_PX * k, lines = Math.max(1, editor.ta.value.split('\n').length);
+  const fs = (TYPES[e.type].font || LABEL_PX) * k, lines = Math.max(1, editor.ta.value.split('\n').length);
   const padTop = kind === 'activity' ? Math.max(2, (bh * k - fs * 1.25 * lines) / 2) : 4 * k;
+  if (kind === 'text') bh = Math.max(bh, lines * TYPES[e.type].lh + 8);
   Object.assign(editor.ta.style, {
     left: r.left + view.x + bx * k + 'px', top: r.top + view.y + by * k + 'px',
     width: bw * k + 'px', height: bh * k + 'px', fontSize: fs + 'px',
@@ -1506,6 +1648,7 @@ function closeEditor(commit) {
   if (e && commit && val !== orig) {
     pushHistory();
     e.label = val;
+    if (kindOf(e) === 'text') e.h = Math.max(MIN_SIZE.text[1], freeTextHeight(e));   // grow / shrink to the text
     changed();
   } else renderElements();
 }
@@ -1536,7 +1679,8 @@ function closeEditor(commit) {
 function makeGhost(type) {
   const t = TYPES[type], k = view.k;
   const g = el('svg', { class: 'ghost', width: t.w * k, height: t.h * k, viewBox: `0 0 ${t.w} ${t.h}` });
-  drawShape(el('g', {}, g), type, t.w, t.h);
+  if (FREE_KINDS.has(t.kind)) el('rect', { x: 1, y: 1, width: t.w - 2, height: t.h - 2, class: 'image-missing' }, g);
+  else drawShape(el('g', {}, g), type, t.w, t.h);
   document.body.appendChild(g);
   return g;
 }
@@ -1635,6 +1779,7 @@ function changeType(els, type) {
   for (const e of todo) {
     if (TYPES[e.type].text && e.label === TYPES[e.type].text) e.label = TYPES[type].text || '';
     e.type = type;
+    if (kindOf(e) === 'text') e.h = Math.max(MIN_SIZE.text[1], freeTextHeight(e));
   }
   changed();
 }
@@ -2208,8 +2353,8 @@ function drawMinimap() {
     else if (kind === 'gateway') { mmCtx.moveTo(x + w / 2, y); mmCtx.lineTo(x + w, y + h / 2); mmCtx.lineTo(x + w / 2, y + h); mmCtx.lineTo(x, y + h / 2); mmCtx.closePath(); }
     else mmCtx.rect(x, y, Math.max(1, w), Math.max(1, h));
     if (kind === 'pool') { mmCtx.strokeStyle = '#94a3b8'; mmCtx.stroke(); }
-    else if (kind !== 'annotation') {
-      mmCtx.fillStyle = kind === 'event' ? (e.type === 'startEvent' ? '#86efac' : e.type === 'endEvent' ? '#fca5a5' : '#fcd34d')
+    else if (kind !== 'annotation' && kind !== 'text') {
+      mmCtx.fillStyle = kind === 'image' ? '#e2e8f0' : kind === 'event' ? (e.type === 'startEvent' ? '#86efac' : e.type === 'endEvent' ? '#fca5a5' : '#fcd34d')
         : kind === 'gateway' ? '#fde68a' : '#cbd5e1';
       mmCtx.fill();
     }
@@ -2429,7 +2574,9 @@ function sanitizeImport(d) {
     if (!Object.hasOwn(TYPES, e.type) || x === null || y === null) continue;
     const t = TYPES[e.type], w = num(e.w), h = num(e.h), id = uid('e_');
     map.set(String(e.id), id);
-    elements.push({ id, type: e.type, x, y, w: w > 0 ? w : t.w, h: h > 0 ? h : t.h, label: text(e.label) });
+    const n = { id, type: e.type, x, y, w: w > 0 ? w : t.w, h: h > 0 ? h : t.h, label: text(e.label) };
+    if (e.type === 'image' && /^[0-9a-f]{20}$/.test(e.img)) { n.img = e.img; if (num(e.ratio) > 0) n.ratio = num(e.ratio); }
+    elements.push(n);
   }
   for (const f of list(d.flows)) {
     const from = map.get(String(f.from)), to = map.get(String(f.to));
@@ -2778,6 +2925,7 @@ async function runExport(fmt) {
   if (!state.elements.length) { toast('Diagram je prázdný, není co exportovat'); return; }
   if (editor) closeEditor(true);
   try {
+    if (fmt === 'svg' || fmt === 'png' || fmt === 'pdf') await preloadImages();
     const base = fileBase();
     switch (fmt) {
       case 'svg':  download(new Blob([buildExportSvg().svg], { type: 'image/svg+xml' }), base + '.svg'); break;
@@ -2813,6 +2961,7 @@ async function copyAsImage(fmt) {
       // The promise keeps the click's user activation (Safari requires the item before awaiting).
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': rasterize('image/png', undefined, only) })]);
     } else {
+      await preloadImages();
       const text = buildExportSvg(false, only).svg;
       try {
         await navigator.clipboard.write([new ClipboardItem({
@@ -2830,7 +2979,7 @@ async function copyAsImage(fmt) {
 
 /** Shape styles from app.css, with CSS variables resolved, for a standalone SVG. */
 function exportCss() {
-  const ok = /^\.(shape|line|ev-start|ev-end|ev-mid|ev-mid-line|gateway|data|pool|pool-head|hit|label|pool-label|glyph|activity|flow-line|flow-data|flow-annotation|flow-sequence|flow-secondary|flow)(?![\w-])/;
+  const ok = /^\.(shape|line|ev-start|ev-end|ev-mid|ev-mid-line|gateway|data|pool|pool-head|hit|label|pool-label|image-missing|glyph|activity|flow-line|flow-data|flow-annotation|flow-sequence|flow-secondary|flow)(?![\w-])/;
   const root = getComputedStyle(document.documentElement);
   let css = '';
   for (const sheet of document.styleSheets) {
@@ -2864,13 +3013,16 @@ function buildExportSvg(background = true, only = null) {
   if (background) el('rect', { width: W, height: H, fill: '#ffffff' }, s);
   const g = el('g', { transform: `translate(${P - b.x},${P - b.y})` }, s);
   const savedEditor = editor; editor = null;           // make sure every label is drawn
-  renderElements(el('g', {}, g));
-  renderFlows(el('g', {}, g), false);
-  editor = savedEditor;
+  inlineImages = true;
+  try {
+    renderElements(el('g', {}, g));
+    renderFlows(el('g', {}, g), false);
+  } finally { editor = savedEditor; inlineImages = false; }
   return { svg: '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(s), W, H };
 }
 
 async function rasterize(type, quality, only = null) {
+  await preloadImages();
   const { svg: str, W, H } = buildExportSvg(true, only);
   const scale = Math.max(1, Math.min(3, 12000 / Math.max(W, H)));
   const img = new Image();
@@ -2939,7 +3091,7 @@ function buildBpmn() {
   const { dx, dy } = exportOffset();
   const X = v => Math.round(v + dx), Y = v => Math.round(v + dy);
   const pools = poolsList();
-  const nodes = state.elements.filter(e => e.type !== 'pool');
+  const nodes = state.elements.filter(e => e.type !== 'pool' && !isFree(e));    // headings, texts and pictures aren't BPMN
   const procs = new Map();                                    // processId -> { items: [] }
   const procIdOf = e => pools.length ? 'Process_' + poolOf(e).id : 'Process_1';
   if (pools.length) pools.forEach(p => procs.set('Process_' + p.id, []));
@@ -3055,6 +3207,8 @@ function buildDrawio() {
     dataObject: 'shape=note;whiteSpace=wrap;html=1;size=10;verticalLabelPosition=bottom;verticalAlign=top;labelBackgroundColor=#ffffff;',
     dataStore: 'shape=datastore;whiteSpace=wrap;html=1;verticalLabelPosition=bottom;verticalAlign=top;labelBackgroundColor=#ffffff;',
     textAnnotation: 'shape=partialRectangle;html=1;whiteSpace=wrap;top=1;bottom=1;left=1;right=0;fillColor=none;align=left;spacingLeft=6;',
+    heading: 'text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=28;fontStyle=1;',
+    text: 'text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=16;',
     pool: 'swimlane;horizontal=0;startSize=30;html=1;whiteSpace=wrap;fillColor=none;strokeColor=#94a3b8;',
   };
   const EDGE = {
@@ -3065,7 +3219,7 @@ function buildDrawio() {
   };
   const val = s => xmlEsc(s).replace(/\n/g, '&lt;br&gt;');
   const cells = ['<mxCell id="0" />', '<mxCell id="1" parent="0" />'];
-  const ordered = [...state.elements].sort((a, b) => (b.type === 'pool') - (a.type === 'pool'));
+  const ordered = [...state.elements].filter(e => e.type !== 'image').sort((a, b) => (b.type === 'pool') - (a.type === 'pool'));
   for (const e of ordered) {
     cells.push(`<mxCell id="${e.id}" value="${val(e.label)}" style="${STYLE[e.type]}" vertex="1" parent="1"><mxGeometry x="${Math.round(e.x + dx)}" y="${Math.round(e.y + dy)}" width="${Math.round(e.w)}" height="${Math.round(e.h)}" as="geometry" /></mxCell>`);
   }

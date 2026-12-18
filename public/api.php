@@ -86,6 +86,52 @@ if (($_GET['action'] ?? '') === 'disconnect') {
     }
 }
 
+// GET /api.php?action=image&id=…  → bytes of a picture placed on a canvas. Ids are random; never changes.
+if (($_GET['action'] ?? '') === 'image') {
+    $id = (string)($_GET['id'] ?? '');
+    if (!preg_match(IMAGE_ID_PATTERN, $id)) respond(400, ['error' => 'Neplatný obrázek']);
+    try {
+        $st = db()->prepare('SELECT mime, data FROM images WHERE id = ?');
+        $st->execute([$id]);
+        $img = $st->fetch();
+    } catch (Throwable $e) {
+        error_log('api.php image: ' . $e->getMessage());
+        respond(500, ['error' => 'Chyba serveru']);
+    }
+    if (!$img) respond(404, ['error' => 'Obrázek neexistuje']);
+    header('Content-Type: ' . $img['mime']);
+    header('Cache-Control: private, max-age=31536000, immutable');
+    header('X-Content-Type-Options: nosniff');
+    header("Content-Security-Policy: default-src 'none'");
+    echo $img['data'];
+    exit;
+}
+
+// POST /api.php?action=upload-image&d=<slug>  body = the picture (PNG, JPEG, GIF or WebP, at most 5 MB) → {id, w, h}
+if (($_GET['action'] ?? '') === 'upload-image') {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') respond(405, ['error' => 'Metoda není povolena']);
+    $slug = (string)($_GET['d'] ?? '');
+    if (!preg_match(SLUG_PATTERN, $slug)) respond(400, ['error' => 'Neplatný identifikátor diagramu']);
+    $bytes = (string)file_get_contents('php://input', false, null, 0, IMAGE_MAX_BYTES + 1);
+    if ($bytes === '') respond(400, ['error' => 'Prázdný soubor']);
+    if (strlen($bytes) > IMAGE_MAX_BYTES) respond(413, ['error' => 'Obrázek je větší než 5 MB']);
+    $info = @getimagesizefromstring($bytes);
+    $mime = $info['mime'] ?? '';
+    // Only raster formats: an SVG could carry scripts.
+    if (!in_array($mime, ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], true)) respond(415, ['error' => 'Podporované formáty jsou PNG, JPEG, GIF a WebP']);
+    try {
+        $row = load_diagram($slug);
+        if ($row && $row['deleted']) respond(410, ['error' => 'Diagram byl smazán']);
+        $id = bin2hex(random_bytes(10));
+        db()->prepare('INSERT INTO images (id, diagram, mime, data, created_by) VALUES (?, ?, ?, ?, ?)')
+            ->execute([$id, $slug, $mime, $bytes, $user['id']]);
+        respond(201, ['id' => $id, 'w' => (int)$info[0], 'h' => (int)$info[1]]);
+    } catch (Throwable $e) {
+        error_log('api.php upload-image: ' . $e->getMessage());
+        respond(500, ['error' => 'Chyba serveru']);
+    }
+}
+
 $slug = (string)($_GET['d'] ?? '');
 if (!preg_match(SLUG_PATTERN, $slug)) respond(400, ['error' => 'Neplatný identifikátor diagramu']);
 

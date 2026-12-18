@@ -40,11 +40,15 @@ html, body {
 .hit      { fill: transparent; stroke: none; }
 .label    { font-family: var(--font); font-size: 14px; fill: #1e293b; pointer-events: none; }
 .pool-label { font-weight: 600; }
+.label.t-heading { font-size: 28px; font-weight: 700; fill: #0f172a; }
+.label.t-text { font-size: 16px; }
+.image-missing { fill: #f1f5f9; stroke: #cbd5e1; stroke-dasharray: 4 3; }
 .glyph *  { fill: none; stroke: #475569; stroke-width: 1.3; }
 .glyph .gear { stroke-width: 3; }
 
 .tool-select .el:hover .shape,
 .tool-select .el:hover .pool-head { stroke: var(--accent); }
+.tool-select .el:hover .free-box { stroke: var(--accent); stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
 
 .flow-line { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: round; }
 .flow-data .flow-line { stroke-dasharray: 5 4; }
@@ -76,7 +80,9 @@ html, body {
   -webkit-user-select: text; user-select: text;
 }
 .label-editor.kind-annotation,
-.label-editor.kind-pool { text-align: left; }
+.label-editor.kind-pool,
+.label-editor.kind-text { text-align: left; }
+.label-editor.type-heading { font-weight: 700; }
 
 .ghost { position: fixed; left: 0; top: 0; pointer-events: none; opacity: .75; z-index: 30; overflow: visible; }
 

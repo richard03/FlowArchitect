@@ -11,9 +11,13 @@ const ELEMENT_TYPES = [
     'exclusiveGateway' => ['gateway', 50, 50], 'parallelGateway' => ['gateway', 50, 50], 'inclusiveGateway' => ['gateway', 50, 50],
     'dataObject' => ['data', 36, 50], 'dataStore' => ['data', 50, 50],
     'textAnnotation' => ['annotation', 140, 50], 'pool' => ['pool', 700, 250],
+    // Not part of the process: free text for workshops, and pictures (uploaded in the editor only).
+    'heading' => ['text', 320, 56], 'text' => ['text', 220, 40], 'image' => ['image', 240, 160],
 ];
 /** Kinds the editor lets people resize, with the smallest size. */
-const ELEMENT_MIN_SIZE = ['activity' => [60, 40], 'annotation' => [40, 30], 'pool' => [200, 80]];
+const ELEMENT_MIN_SIZE = ['activity' => [60, 40], 'annotation' => [40, 30], 'pool' => [200, 80], 'text' => [40, 20], 'image' => [20, 20]];
+/** Kinds that are not part of the process and cannot be connected. */
+const FREE_KINDS = ['text', 'image'];
 
 /** A mistake in the input; the message goes to the AI client so it can correct itself. */
 class EditError extends Exception {}
@@ -74,6 +78,9 @@ function edit_flow_fields(array &$f, array $in, array $elements, string $where):
     if ($elements[$f['from']]['type'] === 'pool' || $elements[$f['to']]['type'] === 'pool') {
         throw new EditError("$where: pools cannot be connected, connect the elements inside");
     }
+    if (in_array(kind_of($elements[$f['from']]), FREE_KINDS, true) || in_array(kind_of($elements[$f['to']]), FREE_KINDS, true)) {
+        throw new EditError("$where: headings, texts and pictures cannot be connected");
+    }
     foreach (['fromSide' => ['n', 'e', 's', 'w'], 'toSide' => ['n', 'e', 's', 'w'], 'style' => ['secondary']] as $k => $allowed) {
         if (!array_key_exists($k, $in)) continue;
         if (in_array($in[$k], $allowed, true)) $f[$k] = $in[$k];
@@ -106,6 +113,7 @@ function edit_apply(array $data, array $args): array {
             $type = ELEMENT_TYPES[is_string($in['type']) ? $in['type'] : ''] ?? null;
             if (!$type) throw new EditError("$where: unknown type");
             if (($type[0] === 'pool') !== ($e['type'] === 'pool')) throw new EditError("$where: a pool cannot change into another type or back");
+            if (($type[0] === 'image') !== ($e['type'] === 'image')) throw new EditError("$where: a picture cannot change into another type or back");
             $resized = $type[0] !== kind_of($e);
             $e['type'] = $in['type'];
             if ($resized) {                                   // keep the centre in place
@@ -123,6 +131,7 @@ function edit_apply(array $data, array $args): array {
         if (!is_array($in) || !is_string($in['type'] ?? null) || !isset(ELEMENT_TYPES[$in['type']])) {
             throw new EditError("$where: type must be one of " . implode(', ', array_keys(ELEMENT_TYPES)));
         }
+        if ($in['type'] === 'image') throw new EditError("$where: pictures can only be added in the editor");
         $id = edit_new_id($in, 'e_', $elements + $flows, $where);
         [, $w, $h] = ELEMENT_TYPES[$in['type']];
         $e = ['id' => $id, 'type' => $in['type'], 'x' => 0, 'y' => 0, 'w' => $w, 'h' => $h, 'label' => ''];
