@@ -856,7 +856,7 @@ function syncComments() {
 }
 let editSeq = 0, saving = false;
 let deletedDoc = false;                               // deleted by its creator: nothing is saved any more
-function changed() { editSeq++; syncComments(); render(); save(); }
+function changed() { editSeq++; syncPools(); syncComments(); render(); save(); }
 
 /**
  * Take over the comment list as the server has it (other people's new
@@ -1078,6 +1078,7 @@ function duplicateSelection() {
     map.set(e.id, n.id);
     state.elements.push(n);
   }
+  remapPools(state.elements.slice(-sel.length), map);
   for (const f of [...state.flows]) {
     if (map.has(f.from) && map.has(f.to)) state.flows.push({ ...f, id: uid('f_'), from: map.get(f.from), to: map.get(f.to) });
   }
@@ -1096,6 +1097,7 @@ function clipPayload() {
   const sel = selectedEls();
   if (!sel.length) return null;
   const ids = new Set(sel.map(e => e.id));
+  syncPools();
   // A copied pool takes its contents along, like a frame in Figma.
   for (const p of sel.filter(e => kindOf(e) === 'pool'))
     for (const c of poolChildren(p)) ids.add(c.id);
@@ -1118,30 +1120,43 @@ function storeClip(data) {
   pasteCount = 0;
 }
 
-function pasteClip(data) {
+/** Copies keep belonging to the copy of their pool, never to the original one. */
+function remapPools(copies, map) {
+  for (const n of copies) { if (map.has(n.pool)) n.pool = map.get(n.pool); else delete n.pool; }
+}
+
+/** Paste the clipboard; with `at` (a world point) its top-left corner goes there ("Vložit zde"). */
+function pasteClip(data, at = null) {
   const els = (data.elements || []).filter(e => e && TYPES[e.type]);
   if (!els.length) return;
   pushHistory();
-  // Place in the same spot shifted by 20 px per paste; if that spot is off
-  // screen (or we're in another diagram far away), center it in the viewport.
-  pasteCount++;
-  let dx = 20 * pasteCount, dy = 20 * pasteCount;
   const x1 = Math.min(...els.map(e => e.x)), y1 = Math.min(...els.map(e => e.y));
   const x2 = Math.max(...els.map(e => e.x + e.w)), y2 = Math.max(...els.map(e => e.y + e.h));
-  const r = svg.getBoundingClientRect();
-  const vx1 = -view.x / view.k, vy1 = -view.y / view.k;
-  const vx2 = (r.width - view.x) / view.k, vy2 = (r.height - view.y) / view.k;
-  const visible = x1 + dx < vx2 && x2 + dx > vx1 && y1 + dy < vy2 && y2 + dy > vy1;
-  if (!visible) {
-    dx = Math.round((vx1 + vx2) / 2 - (x1 + x2) / 2);
-    dy = Math.round((vy1 + vy2) / 2 - (y1 + y2) / 2);
+  let dx, dy;
+  if (at) {
+    dx = Math.round(at.x - x1); dy = Math.round(at.y - y1);
+  } else {
+    // Place in the same spot shifted by 20 px per paste; if that spot is off
+    // screen (or we're in another diagram far away), center it in the viewport.
+    pasteCount++;
+    dx = 20 * pasteCount; dy = 20 * pasteCount;
+    const r = svg.getBoundingClientRect();
+    const vx1 = -view.x / view.k, vy1 = -view.y / view.k;
+    const vx2 = (r.width - view.x) / view.k, vy2 = (r.height - view.y) / view.k;
+    const visible = x1 + dx < vx2 && x2 + dx > vx1 && y1 + dy < vy2 && y2 + dy > vy1;
+    if (!visible) {
+      dx = Math.round((vx1 + vx2) / 2 - (x1 + x2) / 2);
+      dy = Math.round((vy1 + vy2) / 2 - (y1 + y2) / 2);
+    }
   }
-  const map = new Map();
+  const map = new Map(), copies = [];
   for (const e of els) {
     const n = { ...JSON.parse(JSON.stringify(e)), id: uid('e_'), x: e.x + dx, y: e.y + dy };
     map.set(e.id, n.id);
+    copies.push(n);
     state.elements.push(n);
   }
+  remapPools(copies, map);
   for (const f of data.flows || []) {
     if (map.has(f.from) && map.has(f.to))
       state.flows.push({ ...JSON.parse(JSON.stringify(f)), id: uid('f_'), from: map.get(f.from), to: map.get(f.to) });
@@ -1191,12 +1206,12 @@ async function copyCmd(cut) {
   try { await navigator.clipboard.writeText(lastClipText); } catch {}
   if (cut) deleteSelection();
 }
-async function pasteCmd() {
+async function pasteCmd(at = null) {
   let data = null, text = '';
   try { text = await navigator.clipboard.readText(); data = parseClip(text); } catch {}
   if (data) { if (text !== lastClipText) { lastClipText = text; pasteCount = 0; } }
   else data = localClip;
-  if (data) pasteClip(data);
+  if (data) pasteClip(data, at);
 }
 
 function nudge(dx, dy) {
@@ -1213,9 +1228,38 @@ function setCursor() {
   svg.setAttribute('class', `tool-${t}${drag && drag.mode === 'pan' ? ' panning' : ''}`);
 }
 
+const insidePool = (e, pool) => e.x >= pool.x && e.y >= pool.y && e.x + e.w <= pool.x + pool.w && e.y + e.h <= pool.y + pool.h;
+
+/**
+ * Every element remembers the pool it belongs to (`e.pool`), so that overlapping pools – e.g. a pasted
+ * copy lying over the original – don't take each other's elements along when dragged. An element keeps
+ * its pool while it stays inside it; otherwise it joins the smallest pool it lies in (or none).
+ */
+function syncPools() {
+  const order = new Map(state.elements.map((e, i) => [e.id, i]));
+  const pools = state.elements.filter(e => e.type === 'pool');
+  const byId = new Map(pools.map(p => [p.id, p]));
+  for (const e of state.elements) {
+    if (e.type === 'pool') { delete e.pool; continue; }
+    const cur = byId.get(e.pool);
+    if (cur && insidePool(e, cur)) continue;
+    // Smallest pool wins. Between equal ones (a copy lying over its original, saved before pools were
+    // remembered) prefer the last pool created before the element: a copy's elements follow its pool.
+    const at = order.get(e.id);
+    const rank = p => [p.w * p.h, order.get(p.id) < at ? at - order.get(p.id) : Infinity];
+    let best = null, bestRank = null;
+    for (const p of pools) {
+      if (!insidePool(e, p)) continue;
+      const r = rank(p);
+      if (!best || r[0] < bestRank[0] || (r[0] === bestRank[0] && r[1] < bestRank[1])) { best = p; bestRank = r; }
+    }
+    if (best) e.pool = best.id; else delete e.pool;
+  }
+}
+
 function poolChildren(pool) {
-  return state.elements.filter(e => e.type !== 'pool' &&
-    e.x >= pool.x && e.y >= pool.y && e.x + e.w <= pool.x + pool.w && e.y + e.h <= pool.y + pool.h);
+  syncPools();
+  return state.elements.filter(e => e.type !== 'pool' && e.pool === pool.id);
 }
 
 svg.addEventListener('pointerdown', ev => {
@@ -1565,13 +1609,53 @@ let ctxMenu = null;
 function closeCtxMenu() { ctxMenu?.remove(); ctxMenu = null; }
 
 svg.addEventListener('contextmenu', ev => {
-  const flG = ev.target.closest('[data-flow]');
-  if (!flG || tool !== 'select') return;
+  if (tool !== 'select') return;
   ev.preventDefault();
-  if (!selection.has(flG.dataset.flow)) selection = new Set([flG.dataset.flow]);
-  renderSelection();
-  openFlowMenu(ev.clientX, ev.clientY);
+  const flG = ev.target.closest('[data-flow]');
+  if (flG) {
+    if (!selection.has(flG.dataset.flow)) selection = new Set([flG.dataset.flow]);
+    renderSelection();
+    openFlowMenu(ev.clientX, ev.clientY);
+    return;
+  }
+  const elG = ev.target.closest('[data-id]');
+  if (elG && !selection.has(elG.dataset.id)) { selection = new Set([elG.dataset.id]); renderSelection(); }
+  else if (!elG && selectedEls().length) { selection.clear(); renderSelection(); }
+  openCanvasMenu(ev.clientX, ev.clientY, toWorld(ev));
 });
+
+/** Context menu of elements and of the empty canvas: clipboard commands, "Vložit zde" pastes at the cursor. */
+function openCanvasMenu(x, y, at) {
+  closeCtxMenu();
+  closeMenus();
+  const sel = selectedEls().length;
+  const m = document.createElement('div');
+  m.id = 'ctx-menu';
+  m.className = 'menu-pop ctx';
+  m.innerHTML = (sel ? `
+    <button class="mi" data-act="cut"><span>Vyjmout</span><kbd>⌘X</kbd></button>
+    <button class="mi" data-act="copy"><span>Kopírovat</span><kbd>⌘C</kbd></button>
+    <button class="mi" data-act="dup"><span>Duplikovat</span><kbd>⌘D</kbd></button>` : '') + `
+    <button class="mi" data-act="paste-here"><span>Vložit zde</span></button>` + (sel ? `
+    <div class="sep"></div>
+    <button class="mi" data-act="delete"><span>Smazat</span><kbd>Del</kbd></button>` : `
+    <div class="sep"></div>
+    <button class="mi" data-act="select-all"><span>Vybrat vše</span><kbd>⌘A</kbd></button>`);
+  m.addEventListener('pointerdown', ev => ev.stopPropagation());
+  m.addEventListener('contextmenu', ev => ev.preventDefault());
+  m.addEventListener('click', ev => {
+    const act = ev.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    closeCtxMenu();
+    if (act === 'paste-here') pasteCmd(at);
+    else runCommand({ cut: 'cut', copy: 'copy', dup: 'dup-sel', delete: 'delete-sel', 'select-all': 'select-all' }[act]);
+  });
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
+  m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
+  ctxMenu = m;
+}
 
 function openFlowMenu(x, y) {
   closeCtxMenu();
