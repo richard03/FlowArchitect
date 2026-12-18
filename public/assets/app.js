@@ -1624,11 +1624,34 @@ svg.addEventListener('contextmenu', ev => {
   openCanvasMenu(ev.clientX, ev.clientY, toWorld(ev));
 });
 
+/**
+ * Change elements to another type of the same kind (e.g. user task → service task). Size and position stay;
+ * a label that is still the old type's default text becomes the new type's default text.
+ */
+function changeType(els, type) {
+  const todo = els.filter(e => e.type !== type && kindOf(e) === TYPES[type].kind);
+  if (!todo.length) return;
+  pushHistory();
+  for (const e of todo) {
+    if (TYPES[e.type].text && e.label === TYPES[e.type].text) e.label = TYPES[type].text || '';
+    e.type = type;
+  }
+  changed();
+}
+
 /** Context menu of elements and of the empty canvas: clipboard commands, "Vložit zde" pastes at the cursor. */
 function openCanvasMenu(x, y, at) {
   closeCtxMenu();
   closeMenus();
-  const sel = selectedEls().length;
+  const selEls = selectedEls(), sel = selEls.length;
+  // Change type: offered when the selection is all of one kind that has variants (tasks, events, gateways, data).
+  const kinds = new Set(selEls.map(kindOf));
+  const kind = kinds.size === 1 ? [...kinds][0] : null;
+  const variants = kind ? Object.keys(TYPES).filter(t => TYPES[t].kind === kind) : [];
+  const typeItems = variants.length > 1 ? `
+    <div class="sep"></div>
+    <div class="mh">Změnit typ</div>` + variants.map(t =>
+      `<button class="mi check${selEls.every(e => e.type === t) ? ' on' : ''}" data-act="type" data-type="${t}"><span class="tick"></span><span>${TYPES[t].name}</span></button>`).join('') : '';
   const m = document.createElement('div');
   m.id = 'ctx-menu';
   m.className = 'menu-pop ctx';
@@ -1636,7 +1659,7 @@ function openCanvasMenu(x, y, at) {
     <button class="mi" data-act="cut"><span>Vyjmout</span><kbd>⌘X</kbd></button>
     <button class="mi" data-act="copy"><span>Kopírovat</span><kbd>⌘C</kbd></button>
     <button class="mi" data-act="dup"><span>Duplikovat</span><kbd>⌘D</kbd></button>` : '') + `
-    <button class="mi" data-act="paste-here"><span>Vložit zde</span></button>` + (sel ? `
+    <button class="mi" data-act="paste-here"><span>Vložit zde</span></button>` + typeItems + (sel ? `
     <div class="sep"></div>
     <button class="mi" data-act="delete"><span>Smazat</span><kbd>Del</kbd></button>` : `
     <div class="sep"></div>
@@ -1647,7 +1670,8 @@ function openCanvasMenu(x, y, at) {
     const act = ev.target.closest('[data-act]')?.dataset.act;
     if (!act) return;
     closeCtxMenu();
-    if (act === 'paste-here') pasteCmd(at);
+    if (act === 'type') changeType(selEls, ev.target.closest('[data-act]').dataset.type);
+    else if (act === 'paste-here') pasteCmd(at);
     else runCommand({ cut: 'cut', copy: 'copy', dup: 'dup-sel', delete: 'delete-sel', 'select-all': 'select-all' }[act]);
   });
   document.body.appendChild(m);
