@@ -1659,6 +1659,8 @@ function openCanvasMenu(x, y, at) {
     <button class="mi" data-act="cut"><span>Vyjmout</span><kbd>⌘X</kbd></button>
     <button class="mi" data-act="copy"><span>Kopírovat</span><kbd>⌘C</kbd></button>
     <button class="mi" data-act="dup"><span>Duplikovat</span><kbd>⌘D</kbd></button>` : '') + `
+    <button class="mi" data-act="copy-png"><span>Kopírovat jako PNG</span></button>
+    <button class="mi" data-act="copy-svg"><span>Kopírovat jako SVG</span></button>
     <button class="mi" data-act="paste-here"><span>Vložit zde</span></button>` + typeItems + (sel ? `
     <div class="sep"></div>
     <button class="mi" data-act="delete"><span>Smazat</span><kbd>Del</kbd></button>` : `
@@ -1672,6 +1674,7 @@ function openCanvasMenu(x, y, at) {
     closeCtxMenu();
     if (act === 'type') changeType(selEls, ev.target.closest('[data-act]').dataset.type);
     else if (act === 'paste-here') pasteCmd(at);
+    else if (act === 'copy-png' || act === 'copy-svg') copyAsImage(act.slice(5));
     else runCommand({ cut: 'cut', copy: 'copy', dup: 'dup-sel', delete: 'delete-sel', 'select-all': 'select-all' }[act]);
   });
   document.body.appendChild(m);
@@ -2791,6 +2794,40 @@ async function runExport(fmt) {
   }
 }
 
+/** Selected elements (a pool with its contents), or the whole diagram when nothing is selected. */
+function exportPart() {
+  const sel = selectedEls();
+  if (!sel.length) return null;
+  const ids = new Set(sel.map(e => e.id));
+  for (const p of sel.filter(e => kindOf(e) === 'pool')) for (const c of poolChildren(p)) ids.add(c.id);
+  return ids;
+}
+
+/** "Kopírovat jako PNG / SVG": a picture of the selection to the clipboard. */
+async function copyAsImage(fmt) {
+  if (!state.elements.length) { toast('Diagram je prázdný, není co kopírovat'); return; }
+  if (editor) closeEditor(true);
+  const only = exportPart();
+  try {
+    if (fmt === 'png') {
+      // The promise keeps the click's user activation (Safari requires the item before awaiting).
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': rasterize('image/png', undefined, only) })]);
+    } else {
+      const text = buildExportSvg(false, only).svg;
+      try {
+        await navigator.clipboard.write([new ClipboardItem({
+          'image/svg+xml': new Blob([text], { type: 'image/svg+xml' }),
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+        })]);
+      } catch { await navigator.clipboard.writeText(text); }   // browsers without SVG clipboard support get the markup
+    }
+    toast(`Zkopírováno jako ${fmt.toUpperCase()}`);
+  } catch (e) {
+    console.error(e);
+    toast('Kopírování do schránky se nepodařilo');
+  }
+}
+
 /** Shape styles from app.css, with CSS variables resolved, for a standalone SVG. */
 function exportCss() {
   const ok = /^\.(shape|line|ev-start|ev-end|ev-mid|ev-mid-line|gateway|data|pool|pool-head|hit|label|pool-label|glyph|activity|flow-line|flow-data|flow-annotation|flow-sequence|flow-secondary|flow)(?![\w-])/;
@@ -2809,8 +2846,15 @@ function exportCss() {
   return css;
 }
 
-/** Standalone SVG of the whole diagram (no selection, no comments). */
-function buildExportSvg(background = true) {
+/** Standalone SVG of the whole diagram, or only of the elements in `only` (no selection, no comments). */
+function buildExportSvg(background = true, only = null) {
+  if (only) {
+    // Draw just the part: swap in a state with those elements and the flows between them.
+    const full = state;
+    state = { ...full, elements: full.elements.filter(e => only.has(e.id)), flows: full.flows.filter(f => only.has(f.from) && only.has(f.to)) };
+    try { return buildExportSvg(background); }
+    finally { state = full; computePoolHeads(); computePorts(); }
+  }
   const b = contentBounds(), P = 32;
   const W = Math.ceil(b.w + 2 * P), H = Math.ceil(b.h + 2 * P);
   const s = el('svg', { xmlns: NS, width: W, height: H, viewBox: `0 0 ${W} ${H}` });
@@ -2826,8 +2870,8 @@ function buildExportSvg(background = true) {
   return { svg: '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(s), W, H };
 }
 
-async function rasterize(type, quality) {
-  const { svg: str, W, H } = buildExportSvg(true);
+async function rasterize(type, quality, only = null) {
+  const { svg: str, W, H } = buildExportSvg(true, only);
   const scale = Math.max(1, Math.min(3, 12000 / Math.max(W, H)));
   const img = new Image();
   img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(str);
