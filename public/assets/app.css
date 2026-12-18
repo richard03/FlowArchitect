@@ -384,3 +384,26 @@ a.mi { text-decoration: none; }
 .btn:disabled { opacity: .45; cursor: default; }
 .btn:not(.btn-primary):not(.btn-danger) { background: var(--hover); color: var(--text); }
 .cpanel-replies { display: block; margin-top: 3px; font-size: 11px; font-weight: 500; color: var(--accent); }
+
+/* ---------- Resolved comment threads ---------- */
+.comment-pin.resolved { background: #a1a1aa; opacity: .75; }
+.comment-pin.resolved.active { opacity: 1; }
+.cp-head-acts { display: flex; align-items: center; gap: 4px; }
+.cp-resolve {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.cp-resolve:hover { background: var(--hover); color: #16a34a; }
+.cp-resolve.on { color: #16a34a; }
+.cp-resolve.on svg circle { fill: #16a34a; stroke: #16a34a; }
+.cp-resolve.on svg path { stroke: #fff; }
+.cp-resolved-note { padding: 6px 12px; font-size: 11px; color: #15803d; background: #f0fdf4; border-bottom: 1px solid #dcfce7; }
+.cpanel-filter {
+  display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--border);
+  font-size: 12px; color: var(--muted); cursor: pointer; user-select: none;
+}
+.cpanel-item { position: relative; }
+.cpanel-item.resolved .cpanel-num { background: #a1a1aa; }
+.cpanel-item.resolved .cpanel-text { color: var(--muted); }
+.cpanel-resolve { flex: none; align-self: flex-start; opacity: 0; transition: opacity .12s; }
+.cpanel-item:hover .cpanel-resolve, .cpanel-item:focus-within .cpanel-resolve, .cpanel-resolve.on { opacity: 1; }

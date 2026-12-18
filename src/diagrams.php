@@ -27,10 +27,12 @@ function merge_comments(array $old, array $new, array $user): array {
             if (isset($prev['author'])) $c['author'] = $prev['author'];
             if (isset($prev['created'])) $c['created'] = $prev['created'];
             if (!$mine($prev)) $c['text'] = $prev['text'] ?? '';
+            $c = sign_resolved($c, $prev, $user);
             $c['replies'] = merge_replies($prev['replies'] ?? [], $c['replies'] ?? [], $user, true);
         } else {
             $c['author'] = ['id' => $user['id'], 'name' => $user['name']];
             $c['created'] = gmdate('Y-m-d\\TH:i:s\\Z'); // server time, not the client's
+            $c = sign_resolved($c, null, $user);
             $c['replies'] = merge_replies([], $c['replies'] ?? [], $user, false);
         }
         if (!$c['replies']) unset($c['replies']);
@@ -41,6 +43,19 @@ function merge_comments(array $old, array $new, array $user): array {
         if (!isset($seen[$id]) && !$mine($prev)) $out[] = $prev;
     }
     return $out;
+}
+
+/**
+ * Anyone may resolve or reopen a thread. Who resolved it and when is recorded
+ * by the server: an already resolved thread keeps its record, a newly resolved
+ * one gets the current user and server time.
+ */
+function sign_resolved(array $c, ?array $prev, array $user): array {
+    if (empty($c['resolved'])) { unset($c['resolved']); return $c; }
+    $c['resolved'] = !empty($prev['resolved']) && is_array($prev['resolved'])
+        ? $prev['resolved']
+        : ['by' => ['id' => $user['id'], 'name' => $user['name']], 'at' => gmdate('Y-m-d\\TH:i:s\\Z')];
+    return $c;
 }
 
 /**

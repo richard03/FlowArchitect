@@ -99,6 +99,7 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
       <button class="menu-btn">View</button>
       <div class="menu-pop">
         <button class="mi check" data-cmd="toggle-comments"><span class="tick"></span><span>Comments</span></button>
+        <button class="mi check" data-cmd="toggle-resolved"><span class="tick"></span><span>Zobrazit i vyřešené komentáře</span></button>
         <button class="mi check" data-cmd="toggle-grid"><span class="tick"></span><span>Grid</span></button>
         <div class="sep"></div>
         <button class="mi" data-cmd="zoom-fit"><span>Zobrazit vše</span><kbd>⇧1</kbd></button>
@@ -156,6 +157,7 @@ $v = static fn(string $f): int => (int)@filemtime(__DIR__ . '/assets/' . $f);
     <span>Komentáře <span id="cpanel-count" class="cpanel-count"></span></span>
     <button id="cpanel-close" class="cp-close" title="Zavřít komentáře (C)">×</button>
   </div>
+  <label class="cpanel-filter"><input type="checkbox" id="cpanel-show-resolved"> Zobrazit i vyřešené <span id="cpanel-resolved-count"></span></label>
   <div id="cpanel-list" class="cpanel-list"></div>
 </aside>
 

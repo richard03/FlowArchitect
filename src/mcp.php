@@ -257,7 +257,8 @@ function mcp_get(array $args): array {
     foreach (refresh_author_names($list('comments')) as $c) {
         $comments[] = $message($c)
             + (isset($c['attachedTo']) ? ['element_id' => $c['attachedTo']] : ['x' => $c['x'] ?? null, 'y' => $c['y'] ?? null])
-            + (!empty($c['replies']) ? ['replies' => array_map($message, $c['replies'])] : []);
+            + (!empty($c['replies']) ? ['replies' => array_map($message, $c['replies'])] : [])
+            + (!empty($c['resolved']) ? ['resolved' => true] : []);
     }
     return ['diagram' => $slug, 'name' => $row['name'], 'url' => diagram_url($slug),
             'elements' => $list('elements'), 'flows' => $list('flows'), 'comments' => $comments];

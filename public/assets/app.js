@@ -76,7 +76,7 @@ let editor = null;
 let commentPop = null;
 let commentDrag = null; // { id, x, y, target } while a comment pin is being dragged
 let undoStack = [], redoStack = [];
-const prefs = Object.assign({ comments: true, grid: true }, JSON.parse(localStorage.getItem('fa-prefs') || '{}'));
+const prefs = Object.assign({ comments: true, grid: true, showResolved: false }, JSON.parse(localStorage.getItem('fa-prefs') || '{}'));
 const savePrefs = () => localStorage.setItem('fa-prefs', JSON.stringify(prefs));
 
 /* ---------- Helpers ---------- */
@@ -1558,6 +1558,7 @@ document.querySelectorAll('.tool').forEach(b => b.addEventListener('click', () =
   setTool(t === 'comment' && tool === 'comment' ? 'select' : t);
 }));
 $('#cpanel-close').addEventListener('click', () => setTool('select'));
+$('#cpanel-show-resolved').addEventListener('change', toggleShowResolved);
 
 /* ---------- Flow context menu ---------- */
 let ctxMenu = null;
@@ -1637,21 +1638,46 @@ function openCommentPop(id, x, y) {
 }
 function closeCommentPop() { commentPop = null; renderComments(); }
 
+/** Resolved threads are hidden (Figma-style) unless the user chose to show them. They still follow their element. */
+const isResolved = c => !!c.resolved;
+const commentShown = c => !isResolved(c) || prefs.showResolved;
+
+/** Mark a thread as resolved, or reopen it. Anyone may do so; the server records who resolved it. */
+function setResolved(id, on) {
+  const c = state.comments.find(c => c.id === id);
+  if (!c || isResolved(c) === on) return;
+  pushHistory();
+  if (on) c.resolved = { by: { id: ME.id, name: ME.name }, at: new Date().toISOString() };
+  else delete c.resolved;
+  if (on && !prefs.showResolved && commentPop?.id === id) commentPop = null;   // the thread disappears, like in Figma
+  changed();
+}
+function toggleShowResolved() {
+  prefs.showResolved = !prefs.showResolved;
+  savePrefs();
+  renderComments();
+}
+
 function renderComments() {
   commentsLayer.replaceChildren();
   // Comment tool always shows comments; otherwise View › Comments decides.
   commentsLayer.classList.toggle('visible', tool === 'comment' || prefs.comments);
+  const open = state.comments.filter(c => !isResolved(c)).length;
   const badge = $('#comment-count');
-  badge.hidden = !state.comments.length;
-  badge.textContent = state.comments.length;
+  badge.hidden = !open;
+  badge.textContent = open;
+  // A thread resolved elsewhere (another tab, person, undo) closes when resolved threads are hidden.
+  const popC = commentPop?.id && state.comments.find(c => c.id === commentPop.id);
+  if (popC && !commentShown(popC) && !commentPop.editing) commentPop = null;
 
   state.comments.forEach((c, i) => {
+    if (!commentShown(c)) return;
     const pin = document.createElement('div');
-    pin.className = 'comment-pin' + (commentPop?.id === c.id ? ' active' : '');
+    pin.className = 'comment-pin' + (commentPop?.id === c.id ? ' active' : '') + (isResolved(c) ? ' resolved' : '');
     pin.dataset.cid = c.id;
     pin.textContent = i + 1;
-    pin.style.background = userColor(c.author?.id);
-    pin.title = authorName(c) + ': ' + c.text + (replyCount(c) ? `\n(${repliesLabel(replyCount(c))})` : '');
+    if (!isResolved(c)) pin.style.background = userColor(c.author?.id);
+    pin.title = (isResolved(c) ? '✓ Vyřešeno – ' : '') + authorName(c) + ': ' + c.text + (replyCount(c) ? `\n(${repliesLabel(replyCount(c))})` : '');
     pin.addEventListener('pointerdown', ev => startCommentDrag(ev, c, pin));
     commentsLayer.appendChild(pin);
   });
@@ -1691,12 +1717,30 @@ function renderCommentPop() {
 
   const head = document.createElement('div');
   head.className = 'cp-head';
-  head.innerHTML = '<span class="cp-title"></span><button class="cp-close" title="Zavřít">×</button>';
+  head.innerHTML = '<span class="cp-title"></span><span class="cp-head-acts"><button class="cp-close" title="Zavřít">×</button></span>';
+  if (existing) {
+    const done = isResolved(existing);
+    const rb = document.createElement('button');
+    rb.className = 'cp-resolve' + (done ? ' on' : '');
+    rb.title = done ? 'Znovu otevřít vlákno' : 'Označit jako vyřešené';
+    rb.setAttribute('aria-pressed', done);
+    rb.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.5"/><path d="M5.2 8.2l1.9 1.9 3.7-3.9"/></svg>';
+    rb.addEventListener('click', () => setResolved(existing.id, !done));
+    $('.cp-head-acts', head).prepend(rb);
+  }
   $('.cp-title', head).textContent = existing
     ? `Komentář #${state.comments.indexOf(existing) + 1}` + (replyCount(existing) ? ' · ' + repliesLabel(replyCount(existing)) : '')
     : 'Nový komentář';
   $('.cp-close', head).addEventListener('click', closeCommentPop);
   pop.appendChild(head);
+
+  if (existing && isResolved(existing)) {
+    const note = document.createElement('div');
+    note.className = 'cp-resolved-note';
+    const r = existing.resolved;
+    note.textContent = '✓ Vyřešeno' + (r.by?.name ? ' – ' + r.by.name : '') + (r.at ? ', ' + fmtWhen(r.at) : '');
+    pop.appendChild(note);
+  }
 
   if (existing) {
     const thread = document.createElement('div');
@@ -1899,22 +1943,37 @@ function renderCommentsPanel() {
   panel.hidden = !open;
   document.body.classList.toggle('comments-open', open);
   if (!open) return;
-  $('#cpanel-count').textContent = state.comments.length;
+  const resolvedCount = state.comments.filter(isResolved).length;
+  $('#cpanel-count').textContent = state.comments.length - resolvedCount;
+  const sr = $('#cpanel-show-resolved');
+  sr.checked = prefs.showResolved;
+  $('#cpanel-resolved-count').textContent = resolvedCount ? `(${resolvedCount})` : '';
   list.replaceChildren();
-  if (!state.comments.length) {
+  if (!state.comments.some(commentShown)) {
     const empty = document.createElement('div');
     empty.className = 'cpanel-empty';
-    empty.textContent = 'Zatím tu nejsou žádné komentáře. Klikněte kamkoli na plátno a přidejte první.';
+    empty.textContent = state.comments.length
+      ? 'Všechna vlákna jsou vyřešená. Zapněte „Zobrazit vyřešené“, pokud je chcete vidět.'
+      : 'Zatím tu nejsou žádné komentáře. Klikněte kamkoli na plátno a přidejte první.';
     list.appendChild(empty);
     return;
   }
   let activeItem = null;
   state.comments.forEach((c, i) => {
-    const item = document.createElement('button');
-    item.className = 'cpanel-item' + (commentPop?.id === c.id ? ' active' : '');
+    if (!commentShown(c)) return;
+    const item = document.createElement('div');
+    item.tabIndex = 0;
+    item.setAttribute('role', 'button');
+    item.className = 'cpanel-item' + (commentPop?.id === c.id ? ' active' : '') + (isResolved(c) ? ' resolved' : '');
     item.innerHTML = '<span class="cpanel-num"></span><span class="cpanel-body"><span class="cpanel-author"></span><span class="cpanel-meta"><span class="when"></span><span class="on"></span></span><span class="cpanel-text"></span></span>';
     $('.cpanel-num', item).textContent = i + 1;
-    $('.cpanel-num', item).style.background = userColor(c.author?.id);
+    if (!isResolved(c)) $('.cpanel-num', item).style.background = userColor(c.author?.id);
+    const rb = document.createElement('button');
+    rb.className = 'cp-resolve cpanel-resolve' + (isResolved(c) ? ' on' : '');
+    rb.title = isResolved(c) ? 'Znovu otevřít vlákno' : 'Označit jako vyřešené';
+    rb.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.5"/><path d="M5.2 8.2l1.9 1.9 3.7-3.9"/></svg>';
+    rb.addEventListener('click', ev => { ev.stopPropagation(); setResolved(c.id, !isResolved(c)); });
+    item.appendChild(rb);
     $('.cpanel-author', item).textContent = authorName(c);
     $('.when', item).textContent = fmtWhen(c.created);
     const on = commentTarget(c);
@@ -1927,6 +1986,7 @@ function renderCommentsPanel() {
       $('.cpanel-body', item).appendChild(rc);
     }
     item.addEventListener('click', () => focusComment(c.id));
+    item.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); focusComment(c.id); } });
     list.appendChild(item);
     if (commentPop?.id === c.id) activeItem = item;
   });
@@ -1953,7 +2013,7 @@ function animateView(target, duration = 380) {
 /** Pan (and zoom in if needed) so the comment and its popover sit in the middle of the free canvas area. */
 function focusComment(id) {
   const c = state.comments.find(c => c.id === id);
-  if (!c) return;
+  if (!c || !commentShown(c)) return;
   const r = svg.getBoundingClientRect();
   const left = $('#palette').getBoundingClientRect().right;
   const right = $('#comments-panel').getBoundingClientRect().left || r.right;
@@ -2165,6 +2225,7 @@ function openMenu(m) {
   if (m.dataset.menu === 'file') renderRecent();
   if (m.dataset.menu === 'view') {
     $('[data-cmd="toggle-comments"]').classList.toggle('on', prefs.comments);
+    $('[data-cmd="toggle-resolved"]').classList.toggle('on', prefs.showResolved);
     $('[data-cmd="toggle-grid"]').classList.toggle('on', prefs.grid);
   }
   m.classList.add('open');
@@ -2198,6 +2259,7 @@ function runCommand(cmd) {
     case 'delete-sel': deleteSelection(); break;
     case 'select-all': selection = new Set(state.elements.map(e => e.id)); renderSelection(); break;
     case 'toggle-comments': prefs.comments = !prefs.comments; savePrefs(); renderComments(); break;
+    case 'toggle-resolved': toggleShowResolved(); break;
     case 'toggle-grid': prefs.grid = !prefs.grid; savePrefs(); applyView(); break;
     case 'zoom-fit': zoomToFit(); break;
     case 'zoom-100': zoomCenter(1); break;
@@ -2280,6 +2342,7 @@ function sanitizeImport(d) {
     const n = { ...message(c, 'c_'), x, y };
     const target = c.attachedTo && map.get(String(c.attachedTo));
     if (target && ox !== null && oy !== null) Object.assign(n, { attachedTo: target, ox, oy });
+    if (c.resolved) n.resolved = { by: author, at: now };
     const replies = list(c.replies).filter(r => text(r.text)).map(r => message(r, 'r_'));
     if (replies.length) n.replies = replies;
     comments.push(n);
